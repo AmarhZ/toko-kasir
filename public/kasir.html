@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="id">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kasir</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header><h1>Kasir <small id="siapa"></small></h1><button class="alt" id="keluar" hidden>Keluar</button></header>
+<main id="login">
+  <form class="card" id="form-login">
+    <input name="username" placeholder="Nama pengguna (admin)" autocomplete="username">
+    <input type="password" name="password" placeholder="Password" autocomplete="current-password" required>
+    <button>Masuk</button>
+  </form>
+</main>
+<p class="msg" id="pesan"></p>
+<div id="app" hidden>
+  <nav class="tabs">
+    <button type="button" data-tab="jual" aria-pressed="true">Jual</button>
+    <button type="button" data-tab="pesanan" aria-pressed="false">Pesanan <span id="jumlah"></span></button>
+    <button type="button" data-tab="kas" aria-pressed="false">Kas</button>
+    <button type="button" data-tab="laporan" aria-pressed="false" class="admin">Laporan</button>
+    <button type="button" data-tab="kelola" aria-pressed="false" class="admin">Stok &amp; Produk</button>
+    <button type="button" data-tab="voucher" aria-pressed="false" class="admin">Voucher</button>
+    <button type="button" data-tab="akun" aria-pressed="false" class="admin">Akun</button>
+  </nav>
+  <main class="pos" id="tab-jual">
+    <section>
+      <input id="cari" placeholder="Cari nama atau scan SKU lalu Enter">
+      <div class="pilih" id="kategori"></div>
+      <div class="grid" id="produk"></div>
+    </section>
+    <form class="card" id="jual">
+      <h2>Transaksi</h2>
+      <p class="muted" id="kas-info"></p>
+      <div id="keranjang"></div>
+      <select name="method"><option value="tunai">Tunai</option><option value="qris">QRIS</option><option value="transfer">Transfer</option></select>
+      <input name="voucher" placeholder="Kode voucher" maxlength="20" autocomplete="off" autocapitalize="characters">
+      <p class="muted" id="voucher-info" role="status"></p>
+      <input name="discount" type="number" min="0" placeholder="Diskon manual (Rp)">
+      <strong id="bayar"></strong>
+      <input name="paid" type="number" min="0" placeholder="Uang diterima (tunai)">
+      <div class="pilih" id="cepat"></div>
+      <button>Bayar &amp; cetak struk</button>
+      <button type="button" class="alt" id="tahan">Tahan transaksi</button>
+      <button type="button" class="alt" id="ulang" hidden>Cetak ulang struk terakhir</button>
+      <div id="ditahan"></div>
+    </form>
+  </main>
+  <main id="tab-pesanan" hidden>
+    <section class="card"><h2>Pesanan</h2><div id="pesanan"></div></section>
+  </main>
+  <main class="kas" id="tab-kas" hidden>
+    <section class="card">
+      <h2>Kas saya</h2>
+      <div id="kas-status"></div>
+      <form id="buka-kas">
+        <input name="opening" type="number" min="0" placeholder="Modal awal di laci (Rp)" required>
+        <button>Buka kas</button>
+      </form>
+      <form id="tutup-kas" hidden>
+        <input name="closing" type="number" min="0" placeholder="Uang di laci setelah dihitung (Rp)" required>
+        <input name="note" placeholder="Catatan (opsional)" maxlength="200">
+        <button>Tutup kas</button>
+      </form>
+      <div id="kas-lain"></div>
+    </section>
+    <section class="card"><h2>Riwayat kas</h2><div id="kas-riwayat"></div></section>
+  </main>
+  <main id="tab-laporan" hidden>
+    <div class="pilih" id="periode"></div>
+    <div id="laporan"></div>
+  </main>
+  <main class="kas" id="tab-voucher" hidden>
+    <form class="card" id="baru-voucher">
+      <h2>Voucher baru</h2>
+      <input name="code" placeholder="Kode, mis. HEMAT10" maxlength="20" autocapitalize="characters" required>
+      <select name="type" aria-label="Jenis"><option value="persen">Potongan persen</option><option value="nominal">Potongan rupiah</option></select>
+      <input name="value" type="number" min="1" placeholder="Nilai (persen atau Rp)" required>
+      <input name="max_discount" type="number" min="0" placeholder="Potongan maksimal Rp (untuk persen, opsional)">
+      <input name="min_total" type="number" min="0" placeholder="Minimal belanja Rp (opsional)">
+      <input name="quota" type="number" min="0" placeholder="Kuota pemakaian (kosong = tanpa batas)">
+      <label>Berlaku sampai (opsional)<input name="expires" type="date"></label>
+      <label class="centang"><input name="public" type="checkbox"> Umumkan sebagai promo di toko</label>
+      <button>Buat voucher</button>
+    </form>
+    <section class="card"><h2>Daftar voucher</h2><div id="daftar-voucher"></div></section>
+  </main>
+  <main class="kelola" id="tab-akun" hidden>
+    <form class="card" id="akun">
+      <h2>Akun kasir baru</h2>
+      <input name="username" placeholder="Nama pengguna" maxlength="30" required>
+      <input name="password" type="password" placeholder="Password (min. 8)" minlength="8" autocomplete="new-password" required>
+      <button>Buat akun</button>
+    </form>
+    <section class="card"><h2>Daftar akun</h2><div id="daftar-akun"></div></section>
+  </main>
+  <main class="kelola" id="tab-kelola" hidden>
+    <form class="card" id="stok">
+      <h2>Tambah / kurangi stok</h2>
+      <select name="variantId" id="pilih-varian"></select>
+      <input name="delta" type="number" placeholder="Contoh: 5 atau -2" required>
+      <button>Simpan stok</button>
+    </form>
+    <form class="card" id="warna">
+      <h2>Tambah warna</h2>
+      <select name="productId" id="warna-produk" aria-label="Produk"></select>
+      <p class="muted" id="warna-ada"></p>
+      <input name="color" placeholder="Nama warna, mis. Sage" maxlength="30" required>
+      <label class="centang">Warna bulatan <input name="hex" type="color" value="#9a9a9a"></label>
+      <div id="warna-stok"></div>
+      <button>Tambah warna</button>
+      <p class="muted" id="warna-hasil" role="status"></p>
+    </form>
+    <form class="card" id="ukuran">
+      <h2>Tambah ukuran</h2>
+      <select name="productId" id="ukuran-produk" aria-label="Produk"></select>
+      <p class="muted" id="ukuran-ada"></p>
+      <input name="size" placeholder="Ukuran baru, mis. XL" maxlength="20" required>
+      <div id="ukuran-stok"></div>
+      <button>Tambah ukuran</button>
+      <p class="muted" id="ukuran-hasil" role="status"></p>
+    </form>
+    <form class="card" id="foto">
+      <h2>Foto produk (maks. 5)</h2>
+      <select name="productId" id="pilih-produk"></select>
+      <div class="daftar-foto" id="daftar-foto"></div>
+      <input name="photo" type="file" accept="image/*" multiple required>
+      <button>Unggah foto</button>
+    </form>
+    <form class="card" id="ubah">
+      <h2>Ubah produk</h2>
+      <select name="id" id="ubah-produk"></select>
+      <input name="name" placeholder="Nama produk" required>
+      <input name="price" type="number" min="1" placeholder="Harga" required>
+      <select name="gender" aria-label="Gender"><option value="pria">Laki-laki</option><option value="wanita">Perempuan</option><option value="unisex">Unisex (keduanya)</option></select>
+      <select name="category" aria-label="Kategori"><option>Baju</option><option>Celana</option><option>Aksesoris</option><option>Hijab</option><option>Rok</option><option>Lainnya</option></select>
+      <textarea name="description" rows="3" placeholder="Deskripsi" maxlength="1000"></textarea>
+      <textarea name="size_chart" rows="4" maxlength="1000" placeholder="Panduan ukuran (opsional), pisahkan dengan titik koma&#10;Ukuran; Lingkar dada (cm); Panjang (cm)&#10;S; 96; 68"></textarea>
+      <button>Simpan perubahan</button>
+    </form>
+    <form class="card" id="baru">
+      <h2>Produk baru</h2>
+      <input name="name" placeholder="Nama produk" required>
+      <input name="price" type="number" min="1" placeholder="Harga" required>
+      <select name="gender" aria-label="Gender"><option value="pria">Laki-laki</option><option value="wanita">Perempuan</option><option value="unisex">Unisex (keduanya)</option></select>
+      <select name="category" aria-label="Kategori"><option>Baju</option><option>Celana</option><option>Aksesoris</option><option>Hijab</option><option>Rok</option><option>Lainnya</option></select>
+      <textarea name="description" rows="3" placeholder="Deskripsi" maxlength="1000"></textarea>
+      <textarea name="size_chart" rows="4" maxlength="1000" placeholder="Panduan ukuran (opsional), pisahkan dengan titik koma&#10;Ukuran; Lingkar dada (cm); Panjang (cm)&#10;S; 96; 68"></textarea>
+      <textarea name="variants" rows="4" placeholder="Satu varian per baris: SKU, ukuran, warna, stok&#10;JKT-HIT-M, M, Hitam, 5" required></textarea>
+      <button>Simpan produk</button>
+    </form>
+  </main>
+</div>
+<div id="struk"></div>
+<script src="/common.js"></script>
+<script src="/kasir.js"></script>
+</body>
+</html>

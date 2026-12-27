@@ -1,0 +1,92 @@
+# Toko Online + Kasir (fashion)
+
+Toko online dan kasir memakai satu database, jadi stoknya selalu sama.
+
+## Menjalankan
+Butuh Node.js 22.13 atau lebih baru. Tidak perlu `npm install`.
+
+    # macOS / Linux
+    ADMIN_PASSWORD='ganti-password-ini' DEMO=1 npm start
+
+    # Windows PowerShell
+    $env:ADMIN_PASSWORD='ganti-password-ini'; $env:DEMO='1'; npm start
+
+- Toko: http://localhost:3000
+- Kasir: http://localhost:3000/kasir
+- Tes: `npm test`
+
+`DEMO=1` mengisi contoh produk bila database masih kosong. Jangan pakai untuk toko asli.
+
+## Pengaturan
+| Variabel | Fungsi |
+|---|---|
+| ADMIN_PASSWORD | Password kasir (wajib, min. 8 karakter) |
+| SHOP_NAME | Nama toko di web dan struk |
+| BANK_INFO | Contoh: `BCA 1234567890 a.n. Nama` |
+| ONGKIR | Ongkir tetap dalam rupiah, default 0 (gratis) |
+| WA_NUMBER | Nomor WhatsApp toko, mis. `0812...` atau `62812...`. Bila kosong, tombol WhatsApp tidak tampil |
+| RETUR_INFO | Aturan tukar/retur toko, ditampilkan di halaman produk dan pesanan. Bila kosong, tidak tampil |
+| PORT | Default 3000 |
+| DB_FILE | Lokasi database, default `toko.db` |
+
+**Foto produk:** maksimal 5 per produk, dikelola di **Stok & Produk**, bagian *Foto produk*. Bisa unggah beberapa sekaligus, pilih foto utama, dan hapus. Disimpan di database. Foto dari versi lama dipindahkan otomatis (tabel lama disimpan sebagai `photos_lama`).
+
+**QRIS:** simpan gambar QRIS asli milik toko sebagai `public/qris.png`.
+
+## Alur
+1. Pembeli memesan, stok langsung ditahan, status *menunggu*.
+2. Pembeli membayar lewat QRIS/transfer.
+3. Kasir mengecek mutasi rekening, lalu klik **Konfirmasi lunas** (atau Batalkan).
+4. Pesanan yang tidak dikonfirmasi dalam 24 jam batal dan stok kembali.
+
+## Menu toko
+Laki-laki: Baju, Celana, Aksesoris. Perempuan: Baju, Hijab, Celana, Rok, Aksesoris. Halaman Cari, Suka, dan Keranjang.
+Atur gender dan kategori tiap produk di **Stok & Produk**. Daftar suka dan keranjang tersimpan di browser pembeli.
+
+## Fitur belanja
+- **Halaman produk** (`#/produk/ID`): bisa dibagikan sebagai tautan, ada panduan ukuran dan produk terkait.
+- **Filter** ukuran, warna, dan stok tersedia.
+- **Pesanan saya**: daftar pesanan dari browser itu, dengan batas waktu bayar, tombol salin, dan konfirmasi WhatsApp.
+
+### Panduan ukuran
+Isi di **Stok & Produk** (Ubah produk atau Produk baru). Baris pertama judul kolom, lalu satu ukuran per baris, dipisah titik koma:
+
+    Ukuran; Lingkar dada (cm); Panjang (cm)
+    S; 96; 68
+    M; 100; 70
+
+Angka pada data DEMO hanya contoh. Ukur sendiri produk aslimu.
+
+## Fitur kasir
+- **Tahan transaksi**: simpan keranjang sementara, lanjutkan nanti. Tersimpan di perangkat kasir itu dan stok tidak dikunci.
+- **Kas**: buka dengan modal awal, tutup dengan uang hasil hitungan. Selisihnya tercatat. Hanya penjualan saat kas terbuka yang dihitung.
+- **Unduh CSV** (admin): penjualan lunas, pemisah titik koma.
+
+## Menambah warna
+Di **Stok & Produk**, bagian *Tambah warna*: pilih produk, isi nama warna, pilih warna bulatan, dan stok tiap ukuran. Varian dibuat untuk semua ukuran produk itu, SKU otomatis (mis. `P1-SAG-1`).
+
+## Menambah ukuran
+Di **Stok & Produk**, bagian *Tambah ukuran*: pilih produk, isi ukuran (mis. `XL`), dan stok tiap warna. Varian dibuat untuk semua warna produk itu, SKU otomatis (mis. `P1-HIT-XL`). Panduan ukuran tidak ikut berubah; tambahkan barisnya lewat *Ubah produk*.
+
+## Voucher dan promo
+Dibuat admin di tab **Voucher**: kode, potongan persen atau rupiah, potongan maksimal, minimal belanja, kuota, dan tanggal berakhir. Centang *Umumkan sebagai promo* agar tampil di beranda dan keranjang.
+
+- Potongan hanya berlaku untuk barang, tidak untuk ongkir. Satu pesanan satu voucher.
+- Berlaku di toko online dan kasir. Di kasir bisa digabung dengan diskon manual.
+- Kuota terpakai saat pesanan dibuat, dan kembali bila pesanan batal atau kedaluwarsa.
+- Kuota tidak dibatasi per pembeli.
+- Voucher yang salah dibuat: nonaktifkan, lalu buat kode baru.
+
+## Peran
+- **admin** (password = ADMIN_PASSWORD): semua menu, termasuk laporan, stok, produk, voucher, dan akun.
+- **kasir** (dibuat admin di tab Akun): jual, diskon, kelola pesanan, dan kas sendiri.
+
+## Cetak struk
+Lewat dialog cetak browser, diformat untuk printer thermal 58 mm. Matikan header/footer di dialog cetak.
+
+## Sebelum dipakai sungguhan
+- Pasang di hosting dengan **HTTPS**, lalu tambahkan atribut `Secure` pada cookie di `server.js`.
+- Cadangkan database secara rutin.
+- Konfirmasi pembayaran masih manual. Untuk otomatis, sambungkan payment gateway (mis. Midtrans atau Xendit).
+- Ongkir masih satu tarif tetap; belum ada proses retur/tukar barang di sistem.
+- Di belakang reverse proxy, pembatas percobaan membaca IP proxy, sehingga batasnya berlaku bersama.
