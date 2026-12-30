@@ -9,7 +9,7 @@ function fresh() {
   return db;
 }
 const stock = db => db.prepare('SELECT stock FROM variants WHERE id = 1').get().stock;
-const online = (qty) => ({ method: 'qris', customer: 'A', phone: '08', address: 'B', items: [{ variantId: 1, qty }] });
+const online = (qty) => ({ method: 'qris', customer: 'A', phone: '081234567890', address: 'B', items: [{ variantId: 1, qty }] });
 
 test('pesanan online mengurangi stok, batal mengembalikan', () => {
   const db = fresh();
@@ -263,4 +263,110 @@ test('ukuran baru: satu varian per warna, warna bulatan ikut, ganda ditolak', ()
   assert.throws(() => store.addSize(db, { productId: 999, size: 'XL' }), /tidak ditemukan/);
   assert.throws(() => store.addSize(db, { productId: 1, size: 'XXL', stocks: { Sage: -1 } }), /Stok/);
   assert.equal(store.listProducts(db)[0].variants.some(x => x.size === 'XXL'), false);
+});
+
+const kasirSale = (db, extra = {}, opts) => store.createOrder(db, { method: 'tunai', paid: 1e6, items: [{ variantId: 1, qty: 2 }], ...extra }, 'kasir', opts);
+
+test('batalkan penjualan lunas: stok, voucher, kas, laporan', () => {
+  const db = fresh();
+  store.addVoucher(db, { code: 'HEMAT', type: 'nominal', value: 5000, quota: 5 });
+  store.startShift(db, 'sari', 100000);
+  const { id } = kasirSale(db, { voucher: 'HEMAT' }, { cashier: 'sari' });
+  assert.throws(() => store.voidOrder(db, id, { reason: ' ' }, 'admin'), /Alasan/);
+  store.voidOrder(db, id, { reason: 'salah input' }, 'admin');
+  assert.equal(stock(db), 10);
+  assert.equal(store.listVouchers(db)[0].used, 0);
+  assert.equal(store.report(db, 1).revenue, 0);
+  assert.equal(store.shiftSummary(db, store.openShift(db, 'sari')).expected, 100000);
+  assert.throws(() => store.voidOrder(db, id, { reason: 'x' }, 'admin'), /lunas/);
+
+  // Kas asal sudah ditutup: riwayatnya tetap, uang keluar dari kas admin. Barang rusak tidak kembali ke stok.
+  const b = kasirSale(db, {}, { cashier: 'sari' });
+  store.closeShift(db, 'sari', { closing: 250000 });
+  store.startShift(db, 'admin', 500000);
+  assert.deepEqual(store.voidOrder(db, b.id, { reason: 'refund', restock: false }, 'admin'), { untracked: false });
+  assert.equal(stock(db), 8);
+  assert.equal(store.listShifts(db, 'sari')[0].cash, 150000);
+  assert.equal(store.shiftSummary(db, store.openShift(db, 'admin')).expected, 350000);
+});
+
+test('produk tersembunyi tidak tampil dan tidak bisa dijual', () => {
+  const db = fresh();
+  store.toggleHidden(db, 1);
+  assert.equal(store.listProducts(db).some(p => p.id === 1), false);
+  assert.equal(store.listProducts(db, { all: true })[0].hidden, 1);
+  assert.throws(() => kasirSale(db), /tidak ditemukan/);
+  assert.throws(() => store.createOrder(db, online(1), 'online'), /tidak ditemukan/);
+  store.toggleHidden(db, 1);
+  kasirSale(db);
+});
+
+test('varian: ganti nama, ubah SKU, hapus', () => {
+  const db = fresh();
+  const variants = () => store.listProducts(db)[0].variants;
+  assert.throws(() => store.renameOption(db, { productId: 1, kind: 'color', from: 'Hitam', to: 'putih' }), /sudah ada/);
+  store.renameOption(db, { productId: 1, kind: 'color', from: 'Hitam', to: 'arang', hex: '#333333' });
+  assert.deepEqual(variants().slice(0, 3).map(v => [v.color, v.hex]), Array(3).fill(['Arang', '#333333']));
+  store.renameOption(db, { productId: 1, kind: 'size', from: 'L', to: 'xl' });
+  assert.equal(variants().filter(v => v.size === 'XL').length, 2);
+  assert.throws(() => store.updateSku(db, { variantId: 1, sku: variants()[1].sku }), /sudah dipakai/);
+  store.updateSku(db, { variantId: 1, sku: 'baru-1' });
+  kasirSale(db);
+  store.deleteVariant(db, 1); // pernah terjual: disembunyikan, riwayat tetap
+  store.deleteVariant(db, 2); // belum terjual: dihapus
+  assert.equal(variants().length, 4);
+  assert.throws(() => kasirSale(db), /tidak ditemukan/);
+  assert.throws(() => store.adjustStock(db, 1, 1), /tidak ada/);
+  assert.equal(store.getOrder(db, 1).items.length, 1);
+  for (const v of variants().slice(1)) store.deleteVariant(db, v.id);
+  assert.throws(() => store.deleteVariant(db, variants()[0].id), /terakhir/);
+});
+
+test('pesanan online dibatasi jumlah dan nomor HP', () => {
+  const db = fresh();
+  assert.throws(() => store.createOrder(db, online(13), 'online', { maxPcs: 12 }), /Maksimal 12/);
+  assert.throws(() => store.createOrder(db, { ...online(1), phone: '08' }, 'online'), /No. HP/);
+  store.createOrder(db, online(1), 'online');
+  store.createOrder(db, { ...online(1), phone: '+62 812-3456-7890' }, 'online');
+  assert.throws(() => store.createOrder(db, online(1), 'online'), /belum dibayar/);
+  assert.equal(stock(db), 8);
+});
+
+test('pesanan yang menunggu tidak tergeser oleh transaksi baru', () => {
+  const db = fresh();
+  const { id } = store.createOrder(db, online(1), 'online');
+  store.adjustStock(db, 1, 500);
+  for (let i = 0; i < 101; i++) kasirSale(db, { items: [{ variantId: 1, qty: 1 }] });
+  assert.ok(store.listOrders(db).some(o => o.id === id));
+});
+
+test('HTTP: batas diskon, password, void hanya admin, alamat di balik proxy', async t => {
+  const server = createApp({ db: fresh(), password: 'rahasia123', shop: { name: 'T', bank: '-', ongkir: 0 }, trustProxy: true });
+  await new Promise(r => server.listen(0, r));
+  t.after(() => server.close());
+  const base = `http://localhost:${server.address().port}`;
+  const post = (url, data, cookie = '', headers = {}) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json', cookie, ...headers }, body: JSON.stringify(data) });
+  const login = async (username, password) => (await post('/api/login', { username, password })).headers.get('set-cookie')?.split(';')[0];
+  const admin = await login('admin', 'rahasia123');
+  await post('/api/admin/pengguna', { username: 'sari', password: 'kasir12345' }, admin);
+  const cashier = await login('sari', 'kasir12345');
+  const sale = (discount, cookie) => post('/api/kasir/jual', { method: 'qris', discount, items: [{ variantId: 1, qty: 1 }] }, cookie);
+  assert.equal((await sale(7500, cashier)).status, 200);
+  assert.equal((await sale(7501, cashier)).status, 403);
+  assert.equal((await sale(75000, admin)).status, 200);
+  assert.equal((await post('/api/admin/pesanan/1/void', { reason: 'x' }, cashier)).status, 403);
+  assert.equal((await post('/api/admin/pesanan/1/void', { reason: 'x' }, admin)).status, 200);
+
+  const other = await login('sari', 'kasir12345');
+  assert.equal((await post('/api/kasir/password', { old: 'salah', password: 'barubaru1' }, cashier)).status, 403);
+  assert.equal((await post('/api/kasir/password', { old: 'kasir12345', password: 'barubaru1' }, cashier)).status, 200);
+  assert.equal((await fetch(base + '/api/kasir/saya', { headers: { cookie: other } })).status, 401, 'sesi lain keluar');
+  assert.equal((await fetch(base + '/api/kasir/saya', { headers: { cookie: cashier } })).status, 200);
+  assert.equal((await post('/api/admin/pengguna/password', { id: 1, password: 'resetreset' }, admin)).status, 200);
+  assert.equal((await fetch(base + '/api/kasir/saya', { headers: { cookie: cashier } })).status, 401);
+
+  const order = ip => post('/api/pesanan', {}, '', { 'X-Forwarded-For': ip });
+  for (let i = 0; i < 10; i++) await order('10.0.0.1');
+  assert.equal((await order('10.0.0.1')).status, 429);
+  assert.equal((await order('10.0.0.2')).status, 400, 'pembeli lain tidak ikut terblokir');
 });

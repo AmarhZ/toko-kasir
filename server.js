@@ -20,20 +20,23 @@ function waNumber(value) {
   return /^\d{8,15}$/.test(digits) ? digits : '';
 }
 
-function createApp({ db, password, shop }) {
+function createApp({ db, password, shop, trustProxy = false, limits = {} }) {
   if (!password || password.length < 8) throw new Error('ADMIN_PASSWORD wajib, minimal 8 karakter');
   const sessions = new Map();
   const hits = new Map();
   const hash = s => crypto.createHash('sha256').update(String(s)).digest();
 
   function limit(req, key, max, windowMs) {
-    const id = `${key}:${req.socket.remoteAddress}`;
+    // Di belakang reverse proxy, alamat pembeli ada di entri terakhir X-Forwarded-For (ditambahkan proxy kita).
+    const forwarded = trustProxy && String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
+    const id = `${key}:${forwarded || req.socket.remoteAddress}`;
     const now = Date.now();
     const recent = (hits.get(id) || []).filter(t => now - t < windowMs);
     if (recent.length >= max) throw new AppError('Terlalu banyak percobaan, coba lagi nanti', 429);
     hits.set(id, [...recent, now]);
   }
 
+  const logoutUser = (name, keep) => { for (const [id, s] of sessions) if (s.name === name && id !== keep) sessions.delete(id); };
   const sessionId = req => /(?:^|;\s*)sesi=([a-f0-9]+)/.exec(req.headers.cookie || '')?.[1];
   function requireLogin(req) {
     const session = sessions.get(sessionId(req));
@@ -64,7 +67,7 @@ function createApp({ db, password, shop }) {
     if (route === 'GET /api/produk') return store.listProducts(db);
     if (route === 'POST /api/pesanan') {
       limit(req, 'order', 10, 3600e3);
-      return store.createOrder(db, await body(req), 'online', { ongkir: shop.ongkir });
+      return store.createOrder(db, await body(req), 'online', { ...limits, ongkir: shop.ongkir });
     }
     if (route === 'GET /api/promo') return store.listPromos(db);
     if (route === 'POST /api/voucher/cek') {
@@ -87,17 +90,33 @@ function createApp({ db, password, shop }) {
       if (!ok) throw new AppError('Nama pengguna atau password salah', 401);
       const id = crypto.randomBytes(24).toString('hex');
       sessions.set(id, { expires: Date.now() + SESSION_MS, name: username, role: username === 'admin' ? 'admin' : 'kasir' });
-      res.setHeader('Set-Cookie', `sesi=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`);
+      const secure = trustProxy && req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+      res.setHeader('Set-Cookie', `sesi=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}${secure}`);
       return { ok: true };
     }
 
     // Khusus kasir (dan admin)
     const user = requireLogin(req);
     if (route === 'POST /api/logout') { sessions.delete(sessionId(req)); return { ok: true }; }
-    if (route === 'GET /api/kasir/saya') return { name: user.name, role: user.role };
+    if (route === 'GET /api/kasir/saya') return { name: user.name, role: user.role, maxDiskon: user.role === 'admin' ? null : store.discountLimit(db) };
+    if (route === 'GET /api/kasir/produk') return store.listProducts(db, { all: true });
+    if (route === 'POST /api/kasir/password') {
+      if (user.role === 'admin') throw new AppError('Password admin diganti lewat ADMIN_PASSWORD di server');
+      limit(req, `password:${user.name}`, 5, 15 * 60e3);
+      store.changePassword(db, user.name, await body(req));
+      logoutUser(user.name, sessionId(req));
+      return { ok: true };
+    }
+    m = /^GET \/api\/kasir\/pesanan\/(\d{1,9})$/.exec(route);
+    if (m) {
+      const order = store.getOrder(db, Number(m[1]));
+      if (!order) throw new AppError('Pesanan tidak ditemukan', 404);
+      return order;
+    }
     if (route === 'GET /api/kasir/pesanan') return store.listOrders(db);
     if (route === 'POST /api/kasir/jual') {
-      const { id } = store.createOrder(db, await body(req), 'kasir', { cashier: user.name });
+      const { id } = store.createOrder(db, await body(req), 'kasir',
+        { cashier: user.name, maxDiscountPct: user.role === 'admin' ? 100 : store.discountLimit(db) });
       return store.getOrder(db, id);
     }
     m = /^POST \/api\/kasir\/pesanan\/(\d+)\/(lunas|batal|lanjut)$/.exec(route);
@@ -134,9 +153,22 @@ function createApp({ db, password, shop }) {
     if (route === 'POST /api/admin/pengguna/ubah') {
       const changed = store.toggleUser(db, (await body(req)).id);
       // Akun yang dinonaktifkan langsung keluar.
-      for (const [id, s] of sessions) if (!changed.active && s.name === changed.username) sessions.delete(id);
+      if (!changed.active) logoutUser(changed.username);
       return { ok: true };
     }
+    if (route === 'POST /api/admin/pengguna/password') {
+      const data = await body(req);
+      logoutUser(store.setPassword(db, data.id, data.password));
+      return { ok: true };
+    }
+    if (route === 'GET /api/admin/pengaturan') return { diskonKasir: store.discountLimit(db) };
+    if (route === 'POST /api/admin/pengaturan') { store.setDiscountLimit(db, (await body(req)).diskonKasir); return { ok: true }; }
+    m = /^POST \/api\/admin\/pesanan\/(\d{1,9})\/void$/.exec(route);
+    if (m) return store.voidOrder(db, Number(m[1]), await body(req), user.name);
+    if (route === 'POST /api/admin/produk/sembunyi') { store.toggleHidden(db, (await body(req)).id); return { ok: true }; }
+    if (route === 'POST /api/admin/varian/nama') { store.renameOption(db, await body(req)); return { ok: true }; }
+    if (route === 'POST /api/admin/varian/sku') { store.updateSku(db, await body(req)); return { ok: true }; }
+    if (route === 'POST /api/admin/varian/hapus') { store.deleteVariant(db, (await body(req)).variantId); return { ok: true }; }
     if (route === 'POST /api/admin/produk') return store.addProduct(db, await body(req));
     if (route === 'POST /api/admin/produk/ubah') { store.updateProduct(db, await body(req)); return { ok: true }; }
     if (route === 'POST /api/admin/foto') {
@@ -206,7 +238,9 @@ if (require.main === module) {
     retur: (process.env.RETUR_INFO || '').slice(0, 300),
   };
   const port = Number(process.env.PORT) || 3000;
-  createApp({ db, password: process.env.ADMIN_PASSWORD, shop })
+  const positive = value => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : undefined);
+  const limits = { maxPcs: positive(process.env.MAKS_PCS_ONLINE), maxPending: positive(process.env.MAKS_BELUM_BAYAR) };
+  createApp({ db, password: process.env.ADMIN_PASSWORD, shop, limits, trustProxy: process.env.TRUST_PROXY === '1' })
     .listen(port, () => console.log(`Toko: http://localhost:${port}  |  Kasir: http://localhost:${port}/kasir`));
 }
 

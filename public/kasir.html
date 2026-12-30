@@ -2,7 +2,7 @@
 <html lang="id">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kasir</title><link rel="stylesheet" href="/style.css"></head>
 <body>
-<header><h1>Kasir <small id="siapa"></small></h1><button class="alt" id="keluar" hidden>Keluar</button></header>
+<header><h1>Kasir <small id="siapa"></small></h1><span class="pilih"><button class="alt" id="ganti-password" hidden>Ganti password</button><button class="alt" id="keluar" hidden>Keluar</button></span></header>
 <main id="login">
   <form class="card" id="form-login">
     <input name="username" placeholder="Nama pengguna (admin)" autocomplete="username">
@@ -45,7 +45,13 @@
     </form>
   </main>
   <main id="tab-pesanan" hidden>
-    <section class="card"><h2>Pesanan</h2><div id="pesanan"></div></section>
+    <section class="card"><h2>Pesanan</h2>
+      <form id="cari-pesanan" class="pilih">
+        <input name="id" type="number" min="1" placeholder="Cari no. pesanan" required>
+        <button>Cari</button>
+        <button type="button" class="alt" id="semua-pesanan" hidden>Tampilkan semua</button>
+      </form>
+      <div id="pesanan"></div></section>
   </main>
   <main class="kas" id="tab-kas" hidden>
     <section class="card">
@@ -91,6 +97,13 @@
       <button>Buat akun</button>
     </form>
     <section class="card"><h2>Daftar akun</h2><div id="daftar-akun"></div></section>
+    <form class="card" id="pengaturan">
+      <h2>Batas diskon manual kasir</h2>
+      <label>Maksimal persen dari harga barang<input name="diskonKasir" type="number" min="0" max="100" required></label>
+      <p class="muted">Isi 0 agar kasir tidak bisa memberi diskon manual. Admin tidak dibatasi.</p>
+      <button>Simpan batas</button>
+      <p class="muted" id="pengaturan-hasil" role="status"></p>
+    </form>
   </main>
   <main class="kelola" id="tab-kelola" hidden>
     <form class="card" id="stok">
@@ -135,7 +148,24 @@
       <textarea name="description" rows="3" placeholder="Deskripsi" maxlength="1000"></textarea>
       <textarea name="size_chart" rows="4" maxlength="1000" placeholder="Panduan ukuran (opsional), pisahkan dengan titik koma&#10;Ukuran; Lingkar dada (cm); Panjang (cm)&#10;S; 96; 68"></textarea>
       <button>Simpan perubahan</button>
+      <button type="button" class="alt" id="sembunyi">Sembunyikan produk</button>
     </form>
+    <section class="card" id="varian">
+      <h2>Perbaiki / hapus varian</h2>
+      <select id="varian-produk" aria-label="Produk"></select>
+      <form id="nama-warna" class="pilih">
+        <select name="from" aria-label="Warna lama"></select>
+        <input name="to" placeholder="Nama warna yang benar" maxlength="30" required>
+        <input name="hex" type="color" aria-label="Warna bulatan">
+        <button>Ganti nama warna</button>
+      </form>
+      <form id="nama-ukuran" class="pilih">
+        <select name="from" aria-label="Ukuran lama"></select>
+        <input name="to" placeholder="Ukuran yang benar" maxlength="20" required>
+        <button>Ganti ukuran</button>
+      </form>
+      <div id="daftar-varian"></div>
+    </section>
     <form class="card" id="baru">
       <h2>Produk baru</h2>
       <input name="name" placeholder="Nama produk" required>
@@ -149,6 +179,25 @@
     </form>
   </main>
 </div>
+<dialog id="d-void">
+  <form id="void">
+    <h2 id="void-judul">Batalkan penjualan</h2>
+    <input name="reason" placeholder="Alasan, mis. salah input" maxlength="200" required>
+    <label class="centang"><input name="restock" type="checkbox" checked> Barang kembali ke stok</label>
+    <p class="muted">Kembalikan uang pembeli secara manual. Tindakan ini tidak bisa dibatalkan.</p>
+    <p class="msg" id="void-pesan"></p>
+    <div class="pilih"><button>Batalkan penjualan</button><button type="button" class="alt" data-tutup>Tutup</button></div>
+  </form>
+</dialog>
+<dialog id="d-password">
+  <form id="password">
+    <h2 id="password-judul">Ganti password</h2>
+    <input name="old" type="password" placeholder="Password lama" autocomplete="current-password">
+    <input name="password" type="password" placeholder="Password baru (min. 8)" minlength="8" autocomplete="new-password" required>
+    <p class="msg" id="password-pesan"></p>
+    <div class="pilih"><button>Simpan password</button><button type="button" class="alt" data-tutup>Tutup</button></div>
+  </form>
+</dialog>
 <div id="struk"></div>
 <script src="/common.js"></script>
 <script src="/kasir.js"></script>

@@ -6,6 +6,7 @@ let me = { role: 'kasir' };
 let days = 7;
 const cekVoucher = voucherChecker(() => drawPay());
 let potonganVoucher = 0;
+const dijual = () => products.filter(p => !p.hidden); // yang disembunyikan tidak bisa dijual
 const discount = () => Math.min(Number($('#jual').discount.value) || 0, cartTotal(cart) - potonganVoucher);
 const due = () => cartTotal(cart) - potonganVoucher - discount();
 
@@ -27,7 +28,7 @@ function draw() { renderCart($('#keranjang'), cart, draw); drawPay(); drawHeld()
 const add = (p, v) => { addToCart(cart, p, v); draw(); };
 const say = msg => { $('#pesan').textContent = msg; };
 
-function showLogin() { $('#app').hidden = true; $('#keluar').hidden = true; $('#login').hidden = false; }
+function showLogin() { $('#app').hidden = true; $('#keluar').hidden = true; $('#ganti-password').hidden = true; $('#login').hidden = false; }
 
 // Jalankan aksi; tampilkan error, dan kembali ke login bila sesi habis.
 async function run(fn) {
@@ -73,7 +74,7 @@ function resume(i) {
   hold(); // transaksi yang sedang terbuka ikut ditahan, tidak hilang
   const f = $('#jual');
   for (const line of h.items) cart.set(line.variantId, { ...line });
-  const berubah = syncCart(cart, products);
+  const berubah = syncCart(cart, dijual());
   f.method.value = h.method;
   f.discount.value = h.discount;
   f.voucher.value = h.voucher || '';
@@ -96,7 +97,7 @@ function drawShift(data) {
   $('#kas-info').textContent = s ? '' : 'Kas belum dibuka. Buka di tab Kas agar uang tunai tercatat.';
   isi($('#kas-status'), ...(s ? [
     baris('Dibuka', jam(s.opened_at)), baris('Modal awal', rp(s.opening_cash)), baris('Transaksi', String(s.count)),
-    baris('Penjualan tunai', rp(s.cash)), baris('Non-tunai', rp(s.noncash)), baris('Seharusnya di laci', rp(s.expected)),
+    baris('Penjualan tunai', rp(s.cash)), ...(s.refunds ? [baris('Pengembalian dana', `−${rp(s.refunds)}`)] : []), baris('Non-tunai', rp(s.noncash)), baris('Seharusnya di laci', rp(s.expected)),
   ] : [el('p', { className: 'muted' }, 'Belum ada kas yang terbuka.')]));
   isi($('#kas-lain'), ...data.others.map(o => el('form', { className: 'row', onsubmit: e => closeOther(e, o) },
     el('span', {}, `Kas ${o.cashier} masih terbuka · seharusnya ${rp(o.expected)}`),
@@ -116,8 +117,8 @@ function closeOther(e, o) {
 }
 
 function drawProducts() {
-  renderCategories($('#kategori'), products, category, c => { category = c; drawProducts(); });
-  $('#produk').replaceChildren(...filterProducts(products, { q: $('#cari').value, category }).map(p => productCard(p, add)));
+  renderCategories($('#kategori'), dijual(), category, c => { category = c; drawProducts(); });
+  $('#produk').replaceChildren(...filterProducts(dijual(), { q: $('#cari').value, category }).map(p => productCard(p, add)));
 }
 
 function printReceipt(o) {
@@ -143,41 +144,105 @@ function printReceipt(o) {
 }
 
 let lastOrders = '';
-function drawOrders(orders) {
-  const snapshot = JSON.stringify(orders);
-  if (snapshot === lastOrders) return;
-  lastOrders = snapshot;
-  const act = (o, action) => run(async () => {
+let dicari = 0; // nomor pesanan yang sedang dicari, 0 = tampilkan daftar
+function orderCard(o) {
+  const act = (action) => run(async () => {
     if (!confirm(action === 'lunas' ? `Dana ${rp(o.total)} sudah benar-benar masuk?` : `Batalkan pesanan #${o.id}?`)) return;
     await api(`/api/kasir/pesanan/${o.id}/${action}`, {});
     await refresh();
   });
-  const waiting = orders.filter(o => o.status === 'menunggu').length;
-  $('#jumlah').textContent = waiting ? `(${waiting})` : '';
-  $('#pesanan').replaceChildren(...orders.map(o => el('div', { className: 'card' },
+  return el('div', { className: 'card' },
     el('strong', {}, `#${o.id} · ${o.source} · ${o.status} · ${o.method} · ${rp(o.total)}`),
     o.customer && el('div', { className: 'muted' }, `${o.customer} · ${o.phone} · ${o.address || 'Ambil di toko'}`),
     o.progress && el('div', {}, `Pengerjaan: ${o.progress === 'siap' ? (o.delivery === 'ambil' ? 'siap diambil' : 'dikirim') : o.progress}`),
     el('div', { className: 'muted' }, o.items.map(i => `${i.name} × ${i.qty}`).join(', ')),
-    o.voucher && el('div', { className: 'muted' }, `Voucher ${o.voucher} · potongan ${rp(o.discount)}`),
+    !!o.voucher && el('div', { className: 'muted' }, `Voucher ${o.voucher} · potongan ${rp(o.discount)}`),
+    !!o.voided_at && el('div', { className: 'muted' }, `Dibatalkan ${jam(o.voided_at)} oleh ${o.voided_by}: ${o.void_reason}`),
     el('div', { className: 'row' },
-      o.status === 'menunggu' && el('button', { textContent: 'Konfirmasi lunas', onclick: () => act(o, 'lunas') }),
-      o.status === 'menunggu' && el('button', { className: 'alt', textContent: 'Batalkan', onclick: () => act(o, 'batal') }),
-      o.progress && o.progress !== 'selesai' && el('button', {
+      o.status === 'menunggu' && el('button', { textContent: 'Konfirmasi lunas', onclick: () => act('lunas') }),
+      o.status === 'menunggu' && el('button', { className: 'alt', textContent: 'Batalkan', onclick: () => act('batal') }),
+      !!o.progress && o.progress !== 'selesai' && el('button', {
         textContent: o.progress === 'siap' ? 'Tandai selesai' : o.delivery === 'ambil' ? 'Tandai siap diambil' : 'Tandai dikirim',
         onclick: () => run(async () => { await api(`/api/kasir/pesanan/${o.id}/lanjut`, {}); await refresh(); }),
       }),
       o.status === 'lunas' && el('button', { className: 'alt', textContent: 'Cetak struk', onclick: () => printReceipt(o) }),
+      o.status === 'lunas' && me.role === 'admin' && el('button', { className: 'alt', textContent: 'Batalkan penjualan', onclick: () => openVoid(o) }),
     ),
-  )));
+  );
+}
+function drawOrders(orders, found) {
+  const waiting = orders.filter(o => o.status === 'menunggu').length;
+  $('#jumlah').textContent = waiting ? `(${waiting})` : '';
+  const shown = found ? [found] : orders;
+  const snapshot = JSON.stringify([shown, me.role, !!found]);
+  if (snapshot === lastOrders) return;
+  lastOrders = snapshot;
+  $('#semua-pesanan').hidden = !found;
+  $('#pesanan').replaceChildren(...shown.map(orderCard));
+}
+
+let voidId = 0;
+function openVoid(o) {
+  voidId = o.id;
+  $('#void').reset();
+  $('#void-pesan').textContent = '';
+  $('#void-judul').textContent = `Batalkan #${o.id} · ${rp(o.total)}`;
+  $('#d-void').showModal();
+}
+
+let passwordUser = null; // null = password sendiri, selain itu akun kasir yang direset admin
+function openPassword(user) {
+  passwordUser = user;
+  const f = $('#password');
+  f.reset();
+  f.elements.old.hidden = !!user;
+  f.elements.old.required = !user;
+  $('#password-pesan').textContent = '';
+  $('#password-judul').textContent = user ? `Password baru untuk ${user.username}` : 'Ganti password';
+  $('#d-password').showModal();
+}
+
+let variantKey = '';
+function drawVariants() {
+  const p = products.find(x => x.id === Number($('#varian-produk').value));
+  if (!p) return;
+  // Digambar ulang hanya bila varian berubah (bukan stoknya), supaya ketikan tidak hilang.
+  const key = JSON.stringify([p.id, p.variants.map(v => [v.id, v.sku, v.size, v.color, v.hex])]);
+  if (key === variantKey) return;
+  variantKey = key;
+  const opsi = values => values.map(v => el('option', { value: v, textContent: v }));
+  $('#nama-warna').elements.from.replaceChildren(...opsi([...new Set(p.variants.map(v => v.color))]));
+  $('#nama-ukuran').elements.from.replaceChildren(...opsi([...new Set(p.variants.map(v => v.size))].sort(urutUkuran)));
+  isiHex();
+  const aksi = (url, data) => run(async () => { await api(url, data); await refresh(); });
+  $('#daftar-varian').replaceChildren(...p.variants.map(v => {
+    const sku = el('input', { value: v.sku, maxLength: 40 });
+    sku.setAttribute('aria-label', `SKU ${v.color} ${v.size}`);
+    return el('div', { className: 'baris-varian' }, el('span', {}, `${v.color} · ${v.size}`), sku,
+      el('button', { type: 'button', className: 'alt', textContent: 'Simpan SKU', onclick: () => aksi('/api/admin/varian/sku', { variantId: v.id, sku: sku.value }) }),
+      el('button', { type: 'button', className: 'alt', textContent: 'Hapus', onclick: () => {
+        if (confirm(`Hapus varian ${v.color} ${v.size}? Stok ${v.stock} ikut terhapus.`)) aksi('/api/admin/varian/hapus', { variantId: v.id });
+      } }));
+  }));
+}
+
+// Isi pemilih warna bulatan sesuai warna yang sedang dipilih.
+function isiHex() {
+  const p = products.find(x => x.id === Number($('#varian-produk').value));
+  const f = $('#nama-warna').elements;
+  const color = f.from.value;
+  const hex = p?.variants.find(v => v.color === color)?.hex || WARNA[color.toLowerCase()] || '#9a9a9a';
+  f.hex.value = hex.length === 4 ? `#${[...hex.slice(1)].map(c => c + c).join('')}` : hex;
 }
 
 let lastProducts = '';
+const opsiProduk = p => el('option', { value: p.id, textContent: p.hidden ? `${p.name} (disembunyikan)` : p.name });
 function fillEdit() {
   const p = products.find(x => x.id === Number($('#ubah-produk').value));
   if (!p) return;
   const f = $('#ubah');
   f.elements.name.value = p.name; f.price.value = p.price; if (![...f.category.options].some(o => o.value === p.category)) f.category.add(new Option(p.category));
+  $('#sembunyi').textContent = p.hidden ? 'Tampilkan lagi' : 'Sembunyikan produk';
   f.category.value = p.category; f.gender.value = p.gender; f.description.value = p.description; f.size_chart.value = p.size_chart;
 }
 
@@ -268,15 +333,22 @@ async function drawUsers() {
   const users = await api('/api/admin/pengguna');
   $('#daftar-akun').replaceChildren(...users.map(u => el('div', { className: 'row' },
     el('span', {}, `${u.username}${u.active ? '' : ' (nonaktif)'}`),
-    el('button', { type: 'button', className: 'alt', textContent: u.active ? 'Nonaktifkan' : 'Aktifkan',
-      onclick: () => run(async () => { await api('/api/admin/pengguna/ubah', { id: u.id }); await drawUsers(); }) }))));
+    el('span', { className: 'pilih' },
+      el('button', { type: 'button', className: 'alt', textContent: 'Ganti password', onclick: () => openPassword(u) }),
+      el('button', { type: 'button', className: 'alt', textContent: u.active ? 'Nonaktifkan' : 'Aktifkan',
+        onclick: () => run(async () => { await api('/api/admin/pengguna/ubah', { id: u.id }); await drawUsers(); }) })))));
+  $('#pengaturan').elements.diskonKasir.value = (await api('/api/admin/pengaturan')).diskonKasir;
+  $('#pengaturan-hasil').textContent = '';
 }
 
 async function refresh() {
   me = await api('/api/kasir/saya');
   $('#siapa').textContent = `· ${me.name}`;
   for (const b of document.querySelectorAll('.admin')) b.hidden = me.role !== 'admin';
-  const [list, orders, shift] = await Promise.all([api('/api/produk'), api('/api/kasir/pesanan'), api('/api/kasir/shift')]);
+  const [list, orders, shift, found] = await Promise.all([api('/api/kasir/produk'), api('/api/kasir/pesanan'), api('/api/kasir/shift'),
+    dicari ? api(`/api/kasir/pesanan/${dicari}`) : null]);
+  $('#ganti-password').hidden = me.role === 'admin';
+  $('#jual').discount.placeholder = me.maxDiskon == null ? 'Diskon manual (Rp)' : `Diskon manual (Rp), maks. ${me.maxDiskon}%`;
   if (JSON.stringify(list) !== lastProducts) {
     lastProducts = JSON.stringify(list);
     products = list;
@@ -286,24 +358,28 @@ async function refresh() {
       el('option', { value: v.id, textContent: `${v.sku} — ${p.name} (stok ${v.stock})` }))));
     if (chosen) $('#pilih-varian').value = chosen;
     const product = $('#pilih-produk').value;
-    $('#pilih-produk').replaceChildren(...list.map(p => el('option', { value: p.id, textContent: p.name })));
+    $('#pilih-produk').replaceChildren(...list.map(opsiProduk));
     if (product) $('#pilih-produk').value = product;
     const edited = $('#ubah-produk').value;
-    $('#ubah-produk').replaceChildren(...list.map(p => el('option', { value: p.id, textContent: p.name })));
+    $('#ubah-produk').replaceChildren(...list.map(opsiProduk));
     if (edited) $('#ubah-produk').value = edited;
     const dipilih = $('#warna-produk').value;
-    $('#warna-produk').replaceChildren(...list.map(p => el('option', { value: p.id, textContent: p.name })));
+    $('#warna-produk').replaceChildren(...list.map(opsiProduk));
     if (dipilih) $('#warna-produk').value = dipilih;
     // Isian stok hanya digambar ulang bila produk atau ukurannya berubah, supaya ketikan tidak hilang.
     drawColorForm();
     const terpilih = $('#ukuran-produk').value;
-    $('#ukuran-produk').replaceChildren(...list.map(p => el('option', { value: p.id, textContent: p.name })));
+    $('#ukuran-produk').replaceChildren(...list.map(opsiProduk));
     if (terpilih) $('#ukuran-produk').value = terpilih;
     drawSizeForm();
     fillEdit();
+    const varian = $('#varian-produk').value;
+    $('#varian-produk').replaceChildren(...list.map(opsiProduk));
+    if (varian) $('#varian-produk').value = varian;
+    drawVariants();
     drawPhotos();
   }
-  drawOrders(orders);
+  drawOrders(orders, found);
   drawShift(shift);
   $('#app').hidden = false; $('#keluar').hidden = false; $('#login').hidden = true;
 }
@@ -411,6 +487,62 @@ submit('#baru', async (data, form) => {
   await refresh();
 });
 
+submit('#cari-pesanan', async data => {
+  const id = Number(data.id);
+  await api(`/api/kasir/pesanan/${id}`); // nomor yang tidak ada tidak mengubah daftar
+  dicari = id;
+  await refresh();
+});
+$('#semua-pesanan').onclick = () => run(async () => { dicari = 0; $('#cari-pesanan').reset(); await refresh(); });
+
+// Pesan galat dialog tampil di dalam dialog, bukan di halaman yang tertutup.
+for (const b of document.querySelectorAll('[data-tutup]')) b.onclick = () => b.closest('dialog').close();
+function dialogSubmit(id, fn) {
+  $(id).onsubmit = async e => {
+    e.preventDefault();
+    const button = e.submitter;
+    button.disabled = true;
+    try { await fn(Object.fromEntries(new FormData(e.target)), e.target); }
+    catch (err) { $(`${id}-pesan`).textContent = err.message; }
+    finally { button.disabled = false; }
+  };
+}
+dialogSubmit('#void', async data => {
+  const { untracked } = await api(`/api/admin/pesanan/${voidId}/void`, { reason: data.reason, restock: data.restock === 'on' });
+  $('#d-void').close();
+  await refresh();
+  say(untracked ? 'Penjualan dibatalkan. Kas asalnya sudah ditutup dan kasmu belum dibuka, jadi pengembalian uang ini tidak tercatat di kas mana pun.' : 'Penjualan dibatalkan.');
+});
+dialogSubmit('#password', async data => {
+  if (passwordUser) await api('/api/admin/pengguna/password', { id: passwordUser.id, password: data.password });
+  else await api('/api/kasir/password', { old: data.old, password: data.password });
+  $('#d-password').close();
+  say('Password diganti.');
+});
+$('#ganti-password').onclick = () => openPassword(null);
+submit('#pengaturan', async data => {
+  await api('/api/admin/pengaturan', { diskonKasir: Number(data.diskonKasir) });
+  $('#pengaturan-hasil').textContent = 'Batas disimpan.';
+});
+$('#sembunyi').onclick = () => run(async () => {
+  const p = products.find(x => x.id === Number($('#ubah-produk').value));
+  if (!p || (!p.hidden && !confirm(`Sembunyikan ${p.name} dari toko dan kasir?`))) return;
+  await api('/api/admin/produk/sembunyi', { id: p.id });
+  await refresh();
+});
+$('#varian-produk').onchange = drawVariants;
+$('#nama-warna').elements.from.onchange = isiHex;
+submit('#nama-warna', async (data, form) => {
+  await api('/api/admin/varian/nama', { productId: Number($('#varian-produk').value), kind: 'color', from: data.from, to: data.to, hex: data.hex });
+  form.elements.to.value = '';
+  await refresh();
+});
+submit('#nama-ukuran', async (data, form) => {
+  await api('/api/admin/varian/nama', { productId: Number($('#varian-produk').value), kind: 'size', from: data.from, to: data.to });
+  form.elements.to.value = '';
+  await refresh();
+});
+
 for (const tab of document.querySelectorAll('[data-tab]')) {
   tab.onclick = () => {
     say('');
@@ -429,7 +561,7 @@ $('#cari').onkeydown = e => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
   const sku = e.target.value.trim().toUpperCase();
-  for (const p of products) {
+  for (const p of dijual()) {
     const v = p.variants.find(x => x.sku === sku);
     if (v) { add(p, v); e.target.value = ''; drawProducts(); return; }
   }

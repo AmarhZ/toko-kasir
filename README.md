@@ -26,6 +26,9 @@ Butuh Node.js 22.13 atau lebih baru. Tidak perlu `npm install`.
 | ONGKIR | Ongkir tetap dalam rupiah, default 0 (gratis) |
 | WA_NUMBER | Nomor WhatsApp toko, mis. `0812...` atau `62812...`. Bila kosong, tombol WhatsApp tidak tampil |
 | RETUR_INFO | Aturan tukar/retur toko, ditampilkan di halaman produk dan pesanan. Bila kosong, tidak tampil |
+| MAKS_PCS_ONLINE | Maksimal barang per pesanan online, default 12 |
+| MAKS_BELUM_BAYAR | Maksimal pesanan belum dibayar per nomor HP, default 2 |
+| TRUST_PROXY | Isi `1` hanya bila di belakang reverse proxy yang menambahkan `X-Forwarded-For`. Pembatas percobaan jadi membaca alamat pembeli, dan cookie diberi `Secure` bila `X-Forwarded-Proto` https |
 | PORT | Default 3000 |
 | DB_FILE | Lokasi database, default `toko.db` |
 
@@ -68,6 +71,18 @@ Di **Stok & Produk**, bagian *Tambah warna*: pilih produk, isi nama warna, pilih
 ## Menambah ukuran
 Di **Stok & Produk**, bagian *Tambah ukuran*: pilih produk, isi ukuran (mis. `XL`), dan stok tiap warna. Varian dibuat untuk semua warna produk itu, SKU otomatis (mis. `P1-HIT-XL`). Panduan ukuran tidak ikut berubah; tambahkan barisnya lewat *Ubah produk*.
 
+## Membatalkan penjualan lunas
+Di tab **Pesanan**, admin klik *Batalkan penjualan*, isi alasan, dan pilih apakah barang kembali ke stok. Cari transaksi lama dengan nomornya. Uang dikembalikan manual. Kuota voucher kembali, dan penjualan keluar dari laporan dan CSV. Bila kas asalnya sudah ditutup, pengembalian tunai dikurangkan dari kas admin yang sedang terbuka (bila ada).
+
+## Menyembunyikan produk dan memperbaiki varian
+Di **Stok & Produk**: tombol *Sembunyikan produk* ada di *Ubah produk*. Bagian *Perbaiki / hapus varian* untuk mengganti nama warna atau ukuran, mengubah SKU, dan menghapus varian. Varian terakhir tidak bisa dihapus.
+
+## Akun dan diskon
+Kasir mengganti password sendiri lewat tombol di atas. Admin bisa menggantinya di tab **Akun**. Di tab yang sama diatur batas diskon manual kasir (default 10%).
+
+## Pembatasan pesanan online
+Pesanan online dibatasi jumlah barangnya dan jumlah yang belum dibayar per nomor HP. Ini mempersulit, tetapi tidak mencegah sepenuhnya, orang yang memakai banyak nomor palsu.
+
 ## Voucher dan promo
 Dibuat admin di tab **Voucher**: kode, potongan persen atau rupiah, potongan maksimal, minimal belanja, kuota, dan tanggal berakhir. Centang *Umumkan sebagai promo* agar tampil di beranda dan keranjang.
 
@@ -89,4 +104,4 @@ Lewat dialog cetak browser, diformat untuk printer thermal 58 mm. Matikan header
 - Cadangkan database secara rutin.
 - Konfirmasi pembayaran masih manual. Untuk otomatis, sambungkan payment gateway (mis. Midtrans atau Xendit).
 - Ongkir masih satu tarif tetap; belum ada proses retur/tukar barang di sistem.
-- Di belakang reverse proxy, pembatas percobaan membaca IP proxy, sehingga batasnya berlaku bersama.
+- Di belakang reverse proxy, set `TRUST_PROXY=1`. Tanpa itu pembatas percobaan membaca IP proxy, sehingga batasnya berlaku bersama.

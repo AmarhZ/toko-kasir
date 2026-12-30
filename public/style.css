@@ -289,3 +289,19 @@ input[name=voucher]::placeholder,input[name=code]::placeholder{text-transform:no
 /* Tambah warna */
 #warna input[type=color]{width:56px;height:40px;padding:2px}
 #warna-stok label input,#ukuran-stok label input{width:110px}
+
+/* kasir: dialog, kelola varian */
+#d-void,#d-password{width:min(420px,92vw);border:1px solid #ddd;border-radius:12px;padding:20px}
+#d-void form,#d-password form{display:flex;flex-direction:column;gap:10px}
+#d-void::backdrop,#d-password::backdrop{background:rgba(0,0,0,.45)}
+#d-password input[hidden]{display:none}
+#varian{display:flex;flex-direction:column;gap:8px;align-self:start}
+#varian form.pilih{display:flex;flex-wrap:wrap;gap:6px}
+#varian form input:not([type=color]){flex:1;min-width:120px;width:auto}
+#varian input[type=color]{width:48px;height:40px;padding:2px}
+.baris-varian{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px 0;border-top:1px solid #eee}
+.baris-varian input{min-width:0;width:100%}
+.baris-varian span{align-self:center}
+#cari-pesanan{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+#cari-pesanan input{width:200px}
+#ganti-password[hidden]{display:none}
