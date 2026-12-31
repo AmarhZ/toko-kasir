@@ -2,7 +2,9 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const os = require('node:os');
 const store = require('./db');
+const { listBackups, makeBackup, startBackups } = require('./backup');
 const { AppError } = store;
 
 const PUBLIC = path.join(__dirname, 'public');
@@ -11,7 +13,7 @@ const PAGES = { '/': 'index.html', '/kasir': 'kasir.html', '/pesanan': 'pesanan.
 const SESSION_MS = 12 * 3600e3;
 
 class Download {
-  constructor(name, body) { this.name = name; this.body = body; }
+  constructor(name, body, type = 'text/csv; charset=utf-8') { this.name = name; this.body = body; this.type = type; }
 }
 
 // Nomor WhatsApp toko: hanya angka, awalan 0 diubah ke 62.
@@ -20,7 +22,7 @@ function waNumber(value) {
   return /^\d{8,15}$/.test(digits) ? digits : '';
 }
 
-function createApp({ db, password, shop, trustProxy = false, limits = {} }) {
+function createApp({ db, password, shop, trustProxy = false, limits = {}, backup = null }) {
   if (!password || password.length < 8) throw new Error('ADMIN_PASSWORD wajib, minimal 8 karakter');
   const sessions = new Map();
   const hits = new Map();
@@ -122,7 +124,7 @@ function createApp({ db, password, shop, trustProxy = false, limits = {} }) {
     m = /^POST \/api\/kasir\/pesanan\/(\d+)\/(lunas|batal|lanjut)$/.exec(route);
     if (m) {
       if (m[2] === 'lanjut') store.advanceOrder(db, Number(m[1]));
-      else store.settleOrder(db, Number(m[1]), m[2]);
+      else store.settleOrder(db, Number(m[1]), m[2], user.name);
       return { ok: true };
     }
 
@@ -148,6 +150,21 @@ function createApp({ db, password, shop, trustProxy = false, limits = {} }) {
     if (m) return new Download(`penjualan-${m[1]}-hari.csv`, store.reportCsv(db, Number(m[1])));
     m = /^GET \/api\/admin\/laporan\/(1|7|30)$/.exec(route);
     if (m) return store.report(db, Number(m[1]));
+    if (route === 'GET /api/admin/backup') {
+      const [latest] = backup ? listBackups(backup.dir) : [];
+      return { aktif: !!backup, terakhir: latest?.at ?? null, jumlah: backup ? listBackups(backup.dir).length : 0,
+        jam: backup?.hours ?? null, simpan: backup?.keep ?? null, galat: backup?.error ?? '' };
+    }
+    if (route === 'GET /api/admin/backup/unduh') {
+      // Salinan segar dibuat di folder sementara, lalu dihapus setelah dibaca.
+      const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'toko-unduh-'));
+      try {
+        const file = makeBackup(db, dir);
+        return new Download(path.basename(file), await fs.promises.readFile(file), 'application/octet-stream');
+      } finally {
+        await fs.promises.rm(dir, { recursive: true, force: true });
+      }
+    }
     if (route === 'GET /api/admin/pengguna') return store.listUsers(db);
     if (route === 'POST /api/admin/pengguna') { store.addUser(db, await body(req)); return { ok: true }; }
     if (route === 'POST /api/admin/pengguna/ubah') {
@@ -168,8 +185,8 @@ function createApp({ db, password, shop, trustProxy = false, limits = {} }) {
     if (route === 'POST /api/admin/produk/sembunyi') { store.toggleHidden(db, (await body(req)).id); return { ok: true }; }
     if (route === 'POST /api/admin/varian/nama') { store.renameOption(db, await body(req)); return { ok: true }; }
     if (route === 'POST /api/admin/varian/sku') { store.updateSku(db, await body(req)); return { ok: true }; }
-    if (route === 'POST /api/admin/varian/hapus') { store.deleteVariant(db, (await body(req)).variantId); return { ok: true }; }
-    if (route === 'POST /api/admin/produk') return store.addProduct(db, await body(req));
+    if (route === 'POST /api/admin/varian/hapus') { store.deleteVariant(db, (await body(req)).variantId, user.name); return { ok: true }; }
+    if (route === 'POST /api/admin/produk') return store.addProduct(db, await body(req), user.name);
     if (route === 'POST /api/admin/produk/ubah') { store.updateProduct(db, await body(req)); return { ok: true }; }
     if (route === 'POST /api/admin/foto') {
       const data = await body(req, 700_000);
@@ -180,11 +197,13 @@ function createApp({ db, password, shop, trustProxy = false, limits = {} }) {
     if (route === 'GET /api/admin/voucher') return store.listVouchers(db);
     if (route === 'POST /api/admin/voucher') { store.addVoucher(db, await body(req)); return { ok: true }; }
     if (route === 'POST /api/admin/voucher/ubah') { store.toggleVoucher(db, (await body(req)).id); return { ok: true }; }
-    if (route === 'POST /api/admin/warna') return store.addColor(db, await body(req));
-    if (route === 'POST /api/admin/ukuran') return store.addSize(db, await body(req));
+    if (route === 'POST /api/admin/warna') return store.addColor(db, await body(req), user.name);
+    if (route === 'POST /api/admin/ukuran') return store.addSize(db, await body(req), user.name);
+    m = /^GET \/api\/admin\/riwayat-stok(?:\/(\d{1,9}))?$/.exec(route);
+    if (m) return store.stockHistory(db, m[1] ? Number(m[1]) : null);
     if (route === 'POST /api/admin/stok') {
       const data = await body(req);
-      store.adjustStock(db, data.variantId, data.delta);
+      store.adjustStock(db, data.variantId, data.delta, { user: user.name, note: data.note });
       return { ok: true };
     }
     throw new AppError('Tidak ditemukan', 404);
@@ -206,7 +225,7 @@ function createApp({ db, password, shop, trustProxy = false, limits = {} }) {
       if (url.startsWith('/api/')) {
         const data = await api(req, res, url);
         if (data instanceof Download) {
-          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${data.name}"`, 'Cache-Control': 'no-store' });
+          res.writeHead(200, { 'Content-Type': data.type, 'Content-Disposition': `attachment; filename="${data.name}"`, 'Cache-Control': 'no-store' });
           return res.end(data.body);
         }
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -240,7 +259,9 @@ if (require.main === module) {
   const port = Number(process.env.PORT) || 3000;
   const positive = value => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : undefined);
   const limits = { maxPcs: positive(process.env.MAKS_PCS_ONLINE), maxPending: positive(process.env.MAKS_BELUM_BAYAR) };
-  createApp({ db, password: process.env.ADMIN_PASSWORD, shop, limits, trustProxy: process.env.TRUST_PROXY === '1' })
+  const backup = process.env.BACKUP_JAM === '0' ? null : startBackups(db, process.env.BACKUP_DIR || path.join(__dirname, 'backup'),
+    { hours: positive(process.env.BACKUP_JAM), keep: positive(process.env.BACKUP_SIMPAN) });
+  createApp({ db, backup, password: process.env.ADMIN_PASSWORD, shop, limits, trustProxy: process.env.TRUST_PROXY === '1' })
     .listen(port, () => console.log(`Toko: http://localhost:${port}  |  Kasir: http://localhost:${port}/kasir`));
 }
 

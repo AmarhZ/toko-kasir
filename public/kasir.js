@@ -329,6 +329,16 @@ async function drawReport() {
   );
 }
 
+async function drawHistory() {
+  const id = $('#riwayat-produk').value;
+  const rows = await api(`/api/admin/riwayat-stok${id ? `/${id}` : ''}`);
+  if (id !== $('#riwayat-produk').value) return; // pilihan sudah diganti selagi memuat
+  isi($('#daftar-riwayat'), ...(rows.length ? rows.map(r => el('div', { className: 'riwayat' },
+    baris(r.label, `${r.delta > 0 ? '+' : '−'}${Math.abs(r.delta)} → ${r.after}`),
+    el('div', { className: 'muted' }, [jam(r.at), r.reason + (r.order_id ? ` #${r.order_id}` : ''), r.user, r.note].filter(Boolean).join(' · ')),
+  )) : [el('p', { className: 'muted' }, 'Belum ada perubahan stok yang tercatat.')]));
+}
+
 async function drawUsers() {
   const users = await api('/api/admin/pengguna');
   $('#daftar-akun').replaceChildren(...users.map(u => el('div', { className: 'row' },
@@ -339,6 +349,10 @@ async function drawUsers() {
         onclick: () => run(async () => { await api('/api/admin/pengguna/ubah', { id: u.id }); await drawUsers(); }) })))));
   $('#pengaturan').elements.diskonKasir.value = (await api('/api/admin/pengaturan')).diskonKasir;
   $('#pengaturan-hasil').textContent = '';
+  const b = await api('/api/admin/backup');
+  $('#backup-info').textContent = !b.aktif ? 'Backup otomatis dimatikan.'
+    : b.galat ? `Backup otomatis GAGAL: ${b.galat}`
+      : `Otomatis tiap ${b.jam} jam. Terakhir: ${b.terakhir ? jam(b.terakhir) : 'belum ada'}. Tersimpan ${b.jumlah} dari maksimal ${b.simpan} salinan di server.`;
 }
 
 async function refresh() {
@@ -378,6 +392,11 @@ async function refresh() {
     if (varian) $('#varian-produk').value = varian;
     drawVariants();
     drawPhotos();
+    const riwayat = $('#riwayat-produk').value;
+    $('#riwayat-produk').replaceChildren(el('option', { value: '', textContent: 'Semua produk' }), ...list.map(opsiProduk));
+    $('#riwayat-produk').value = riwayat;
+    // Stok berubah berarti ada catatan baru.
+    if (!$('#tab-kelola').hidden) await drawHistory();
   }
   drawOrders(orders, found);
   drawShift(shift);
@@ -417,8 +436,9 @@ submit('#tutup-kas', async (data, form) => {
 });
 
 submit('#stok', async (data, form) => {
-  await api('/api/admin/stok', { variantId: Number(data.variantId), delta: Number(data.delta) });
+  await api('/api/admin/stok', { variantId: Number(data.variantId), delta: Number(data.delta), note: data.note });
   form.delta.value = '';
+  form.elements.note.value = '';
   await refresh();
 });
 
@@ -531,6 +551,7 @@ $('#sembunyi').onclick = () => run(async () => {
   await refresh();
 });
 $('#varian-produk').onchange = drawVariants;
+$('#riwayat-produk').onchange = () => run(drawHistory);
 $('#nama-warna').elements.from.onchange = isiHex;
 submit('#nama-warna', async (data, form) => {
   await api('/api/admin/varian/nama', { productId: Number($('#varian-produk').value), kind: 'color', from: data.from, to: data.to, hex: data.hex });
@@ -551,6 +572,7 @@ for (const tab of document.querySelectorAll('[data-tab]')) {
       $(`#tab-${other.dataset.tab}`).hidden = other !== tab;
     }
     if (tab.dataset.tab === 'laporan') run(drawReport);
+    if (tab.dataset.tab === 'kelola') run(drawHistory);
     if (tab.dataset.tab === 'akun') run(drawUsers);
     if (tab.dataset.tab === 'voucher') run(drawVouchers);
   };

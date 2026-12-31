@@ -29,6 +29,9 @@ Butuh Node.js 22.13 atau lebih baru. Tidak perlu `npm install`.
 | MAKS_PCS_ONLINE | Maksimal barang per pesanan online, default 12 |
 | MAKS_BELUM_BAYAR | Maksimal pesanan belum dibayar per nomor HP, default 2 |
 | TRUST_PROXY | Isi `1` hanya bila di belakang reverse proxy yang menambahkan `X-Forwarded-For`. Pembatas percobaan jadi membaca alamat pembeli, dan cookie diberi `Secure` bila `X-Forwarded-Proto` https |
+| BACKUP_JAM | Jarak antar backup otomatis, default 24. Isi `0` untuk mematikan |
+| BACKUP_SIMPAN | Jumlah salinan yang disimpan, default 14 |
+| BACKUP_DIR | Folder backup, default `backup/`. Sebaiknya di disk lain atau folder yang disinkronkan |
 | PORT | Default 3000 |
 | DB_FILE | Lokasi database, default `toko.db` |
 
@@ -83,6 +86,18 @@ Kasir mengganti password sendiri lewat tombol di atas. Admin bisa menggantinya d
 ## Pembatasan pesanan online
 Pesanan online dibatasi jumlah barangnya dan jumlah yang belum dibayar per nomor HP. Ini mempersulit, tetapi tidak mencegah sepenuhnya, orang yang memakai banyak nomor palsu.
 
+## Riwayat stok
+Di **Stok & Produk**, bagian *Riwayat stok* (admin): setiap perubahan stok beserta waktu, jumlah, sisa, penyebab, nomor pesanan, pelaku, dan catatan. Bisa disaring per produk; 200 terbaru yang ditampilkan. Pencatatan dimulai sejak versi ini, jadi perubahan sebelumnya tidak ada.
+
+## Backup dan pemulihan
+Server menyalin database ke `backup/` secara otomatis (saat mulai bila sudah waktunya, lalu berkala) dan membuang yang paling lama. Admin juga bisa **mengunduh backup** di tab **Akun**. Salinan di server yang sama tidak menolong bila disknya rusak, jadi unduh rutin atau arahkan `BACKUP_DIR` ke tempat lain. Foto produk ikut tersimpan; `public/qris.png` dan pengaturan variabel tidak.
+
+**Memulihkan:**
+1. Matikan server.
+2. Pindahkan `toko.db`, `toko.db-wal`, dan `toko.db-shm` (bila ada) ke tempat lain.
+3. Salin berkas backup menjadi `toko.db`.
+4. Jalankan server lagi.
+
 ## Voucher dan promo
 Dibuat admin di tab **Voucher**: kode, potongan persen atau rupiah, potongan maksimal, minimal belanja, kuota, dan tanggal berakhir. Centang *Umumkan sebagai promo* agar tampil di beranda dan keranjang.
 
@@ -101,7 +116,7 @@ Lewat dialog cetak browser, diformat untuk printer thermal 58 mm. Matikan header
 
 ## Sebelum dipakai sungguhan
 - Pasang di hosting dengan **HTTPS**, lalu tambahkan atribut `Secure` pada cookie di `server.js`.
-- Cadangkan database secara rutin.
+- Unduh backup secara rutin dan coba pulihkan sesekali.
 - Konfirmasi pembayaran masih manual. Untuk otomatis, sambungkan payment gateway (mis. Midtrans atau Xendit).
 - Ongkir masih satu tarif tetap; belum ada proses retur/tukar barang di sistem.
 - Di belakang reverse proxy, set `TRUST_PROXY=1`. Tanpa itu pembatas percobaan membaca IP proxy, sehingga batasnya berlaku bersama.

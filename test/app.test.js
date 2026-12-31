@@ -370,3 +370,54 @@ test('HTTP: batas diskon, password, void hanya admin, alamat di balik proxy', as
   assert.equal((await order('10.0.0.1')).status, 429);
   assert.equal((await order('10.0.0.2')).status, 400, 'pembeli lain tidak ikut terblokir');
 });
+
+test('riwayat stok: tiap perubahan tercatat dan jumlahnya cocok dengan stok', () => {
+  const db = fresh();
+  const log = () => store.stockHistory(db, 1).filter(r => r.sku.startsWith('KAOS-HIT-1'));
+  assert.equal(log()[0].reason, 'stok awal');
+  store.adjustStock(db, 1, 5, { user: 'admin', note: 'barang datang' });
+  assert.throws(() => store.adjustStock(db, 1, -100), /minus/);
+  const a = store.createOrder(db, { ...online(1), items: [{ variantId: 1, qty: 1 }, { variantId: 1, qty: 2 }] }, 'online');
+  store.settleOrder(db, a.id, 'batal', 'sari');
+  const b = kasirSale(db, {}, { cashier: 'sari' });
+  store.voidOrder(db, b.id, { reason: 'salah input' }, 'admin');
+  store.createOrder(db, online(1), 'online');
+  store.expireOrders(db, Date.now() + 25 * 3600e3);
+  store.deleteVariant(db, 1, 'admin');
+  assert.deepEqual(log().reverse().map(r => [r.reason, r.delta, r.after, r.user]), [
+    ['stok awal', 10, 10, 'sistem'], ['penyesuaian', 5, 15, 'admin'],
+    ['pesanan online', -3, 12, 'pembeli'], ['pesanan dibatalkan', 1, 13, 'sari'], ['pesanan dibatalkan', 2, 15, 'sari'],
+    ['terjual', -2, 13, 'sari'], ['penjualan dibatalkan', 2, 15, 'admin'],
+    ['pesanan online', -1, 14, 'pembeli'], ['pesanan kedaluwarsa', 1, 15, 'sistem'],
+    ['varian dihapus', -15, 0, 'admin'],
+  ]);
+});
+
+test('backup: bisa dipulihkan, yang lama dibuang', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const { makeBackup, listBackups, startBackups } = require('../backup');
+  const dir = fs.mkdtempSync(require('node:os').tmpdir() + '/toko-bk-');
+  const db = store.openDb(path.join(dir, 'asli.db'));
+  store.seed(db);
+  const out = path.join(dir, 'backup');
+  const files = [1, 2, 3].map(() => makeBackup(db, out, { keep: 2 }));
+  assert.equal(listBackups(out).length, 2);
+  assert.equal(fs.existsSync(files[2]), true);
+  const state = startBackups(db, out, { keep: 2 });
+  clearInterval(state.timer);
+  assert.equal(listBackups(out)[0].name, path.basename(files[2]), 'belum waktunya, tidak membuat baru');
+  store.adjustStock(db, 1, 5);
+  assert.equal(stock(store.openDb(files[2])), 10, 'isi backup sesuai saat dibuat');
+});
+
+test('HTTP: unduh backup hanya admin', async t => {
+  const server = createApp({ db: fresh(), password: 'rahasia123', shop: { name: 'T', bank: '-' } });
+  await new Promise(r => server.listen(0, r));
+  t.after(() => server.close());
+  const base = `http://localhost:${server.address().port}`;
+  assert.equal((await fetch(base + '/api/admin/backup/unduh')).status, 401);
+  const login = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'rahasia123' }) });
+  const res = await fetch(base + '/api/admin/backup/unduh', { headers: { cookie: login.headers.get('set-cookie').split(';')[0] } });
+  assert.match(res.headers.get('content-disposition'), /toko-\d{8}-\d{6}\.db/);
+  assert.equal(Buffer.from(await res.arrayBuffer()).subarray(0, 15).toString(), 'SQLite format 3');
+});

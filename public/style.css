@@ -305,3 +305,6 @@ input[name=voucher]::placeholder,input[name=code]::placeholder{text-transform:no
 #cari-pesanan{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
 #cari-pesanan input{width:200px}
 #ganti-password[hidden]{display:none}
+#riwayat-stok{align-self:start}
+#daftar-riwayat{max-height:420px;overflow:auto}
+#daftar-riwayat .row span:last-child{white-space:nowrap}

@@ -97,6 +97,12 @@
       <button>Buat akun</button>
     </form>
     <section class="card"><h2>Daftar akun</h2><div id="daftar-akun"></div></section>
+    <section class="card" id="backup">
+      <h2>Backup database</h2>
+      <p id="backup-info"></p>
+      <p><a class="tombol garis" href="/api/admin/backup/unduh" download>Unduh backup sekarang</a></p>
+      <p class="muted">Simpan berkasnya di komputer atau drive lain. Isinya data pembeli, jadi jangan dibagikan.</p>
+    </section>
     <form class="card" id="pengaturan">
       <h2>Batas diskon manual kasir</h2>
       <label>Maksimal persen dari harga barang<input name="diskonKasir" type="number" min="0" max="100" required></label>
@@ -110,6 +116,7 @@
       <h2>Tambah / kurangi stok</h2>
       <select name="variantId" id="pilih-varian"></select>
       <input name="delta" type="number" placeholder="Contoh: 5 atau -2" required>
+      <input name="note" placeholder="Catatan, mis. barang datang / rusak (opsional)" maxlength="200">
       <button>Simpan stok</button>
     </form>
     <form class="card" id="warna">
@@ -165,6 +172,12 @@
         <button>Ganti ukuran</button>
       </form>
       <div id="daftar-varian"></div>
+    </section>
+    <section class="card" id="riwayat-stok">
+      <h2>Riwayat stok</h2>
+      <select id="riwayat-produk" aria-label="Produk"></select>
+      <div id="daftar-riwayat"></div>
+      <p class="muted">Menampilkan 200 perubahan terbaru.</p>
     </section>
     <form class="card" id="baru">
       <h2>Produk baru</h2>
