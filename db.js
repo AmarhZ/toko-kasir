@@ -5,6 +5,7 @@ class AppError extends Error {
 }
 
 const HOLD_HOURS = 24;
+const PROOF_HOLD_HOURS = 72; // pembeli sudah kirim bukti: beri kasir waktu lebih untuk mengecek
 
 function openDb(file = 'toko.db') {
   const db = new DatabaseSync(file);
@@ -83,6 +84,27 @@ function openDb(file = 'toko.db') {
       note TEXT NOT NULL DEFAULT '',
       at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS payment_proofs (
+      order_id INTEGER PRIMARY KEY REFERENCES orders(id),
+      data BLOB NOT NULL
+    );
+    -- Retur dan tukar barang. Total pesanan asli tidak diubah.
+    CREATE TABLE IF NOT EXISTS returns (
+      id INTEGER PRIMARY KEY,
+      order_id INTEGER NOT NULL REFERENCES orders(id),
+      kind TEXT NOT NULL,            -- retur | tukar
+      name TEXT NOT NULL,
+      new_name TEXT,
+      qty INTEGER NOT NULL CHECK (qty > 0),
+      amount INTEGER NOT NULL DEFAULT 0,   -- uang yang dikembalikan
+      cost INTEGER,
+      restock INTEGER NOT NULL,
+      method TEXT,                   -- tunai | transfer
+      shift_id INTEGER,
+      reason TEXT NOT NULL,
+      user TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS shifts (
       id INTEGER PRIMARY KEY,
@@ -128,6 +150,10 @@ function migrate(db) {
   add('orders', 'void_reason', 'TEXT');
   add('orders', 'voided_after_close', 'INTEGER NOT NULL DEFAULT 0');
   add('orders', 'refund_shift_id', 'INTEGER'); // kas yang mengeluarkan uang pengembalian
+  add('orders', 'proof_at', 'TEXT');
+  add('products', 'cost', 'INTEGER NOT NULL DEFAULT 0'); // harga modal, 0 = belum diisi
+  add('order_items', 'cost', 'INTEGER');                 // harga modal saat terjual, NULL = tidak diketahui
+  add('order_items', 'returned', 'INTEGER NOT NULL DEFAULT 0');
   // Versi lama menyimpan satu foto per produk. Tabel lamanya disimpan sebagai cadangan.
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photos'").get()) {
     tx(db, () => db.exec(`INSERT INTO product_photos (product_id, position, data) SELECT product_id, 0, data FROM photos;
@@ -199,19 +225,29 @@ function productFields(data) {
   ];
 }
 
+// Harga modal hanya diubah bila dikirim.
+function setCost(db, id, cost) {
+  if (cost !== undefined) db.prepare('UPDATE products SET cost = ? WHERE id = ?').run(int(cost, 'Harga modal'), id);
+}
+
 function updateProduct(db, data) {
   const fields = productFields(data);
-  const r = db.prepare('UPDATE products SET name = ?, price = ?, category = ?, description = ?, gender = ?, size_chart = ? WHERE id = ?')
-    .run(...fields, int(data.id, 'Produk', 1));
-  if (!r.changes) throw new AppError('Produk tidak ditemukan', 404);
+  const id = int(data.id, 'Produk', 1);
+  tx(db, () => {
+    const r = db.prepare('UPDATE products SET name = ?, price = ?, category = ?, description = ?, gender = ?, size_chart = ? WHERE id = ?')
+      .run(...fields, id);
+    if (!r.changes) throw new AppError('Produk tidak ditemukan', 404);
+    setCost(db, id, data.cost);
+  });
 }
 
 // all = true untuk kasir/admin: produk yang disembunyikan ikut dimuat.
-function listProducts(db, { all = false } = {}) {
+function listProducts(db, { all = false, cost = false } = {}) {
   const variants = db.prepare('SELECT * FROM variants WHERE deleted = 0 ORDER BY id').all();
   const photos = db.prepare('SELECT id, product_id FROM product_photos ORDER BY position, id').all();
   return db.prepare('SELECT * FROM products WHERE ? OR hidden = 0 ORDER BY id').all(all ? 1 : 0).map(p => {
     const ids = photos.filter(f => f.product_id === p.id).map(f => f.id);
+    if (!cost) delete p.cost; // harga modal hanya untuk admin
     return { ...p, photo: ids[0] ?? null, photos: ids, variants: variants.filter(v => v.product_id === p.id) };
   });
 }
@@ -219,12 +255,17 @@ function listProducts(db, { all = false } = {}) {
 const MAX_PHOTO = 500_000;
 const MAX_PHOTOS = 5;
 
+function jpeg(dataUrl) {
+  const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(typeof dataUrl === 'string' ? dataUrl : '');
+  const data = match && Buffer.from(match[1], 'base64');
+  if (!data || data.length < 4 || data.length > MAX_PHOTO || data.readUInt16BE(0) !== 0xffd8) throw new AppError('Foto harus JPEG, maksimal 500 KB');
+  return data;
+}
+
 // foto = data URL JPEG (sudah diperkecil di browser). Foto pertama jadi foto utama.
 function addPhoto(db, productId, dataUrl) {
   int(productId, 'Produk', 1);
-  const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(typeof dataUrl === 'string' ? dataUrl : '');
-  const data = match && Buffer.from(match[1], 'base64');
-  if (!data || data.length > MAX_PHOTO || data.readUInt16BE(0) !== 0xffd8) throw new AppError('Foto harus JPEG, maksimal 500 KB');
+  const data = jpeg(dataUrl);
   return tx(db, () => {
     if (!db.prepare('SELECT 1 FROM products WHERE id = ?').get(productId)) throw new AppError('Produk tidak ditemukan', 404);
     const { n, last } = db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS last FROM product_photos WHERE product_id = ?').get(productId);
@@ -250,6 +291,7 @@ function addProduct(db, data, user) {
   if (!Array.isArray(data.variants) || !data.variants.length) throw new AppError('Minimal 1 varian');
   return tx(db, () => {
     const id = Number(db.prepare('INSERT INTO products (name, price, category, description, gender, size_chart) VALUES (?, ?, ?, ?, ?, ?)').run(...fields).lastInsertRowid);
+    setCost(db, id, data.cost);
     const insert = db.prepare('INSERT INTO variants (product_id, sku, size, color, stock) VALUES (?, ?, ?, ?, ?)');
     for (const v of data.variants) {
       const sku = text(v?.sku, 'SKU', 40).toUpperCase();
@@ -458,7 +500,7 @@ function createOrder(db, data, source, { ongkir = 0, cashier = null, maxDiscount
       const waiting = db.prepare("SELECT phone FROM orders WHERE status = 'menunggu'").all().filter(o => phoneKey(o.phone) === phoneKey(phone));
       if (waiting.length >= maxPending) throw new AppError(`Masih ada ${waiting.length} pesanan belum dibayar untuk nomor ini. Selesaikan dulu pembayarannya.`, 429);
     }
-    const find = db.prepare(`SELECT v.*, p.name, p.price FROM variants v JOIN products p ON p.id = v.product_id WHERE v.id = ? AND v.deleted = 0 AND p.hidden = 0`);
+    const find = db.prepare(`SELECT v.*, p.name, p.price, p.cost FROM variants v JOIN products p ON p.id = v.product_id WHERE v.id = ? AND v.deleted = 0 AND p.hidden = 0`);
     const take = db.prepare('UPDATE variants SET stock = stock - ? WHERE id = ? AND stock >= ?');
     let total = 0;
     const lines = data.items.map(item => {
@@ -468,7 +510,7 @@ function createOrder(db, data, source, { ongkir = 0, cashier = null, maxDiscount
       const name = `${v.name} (${v.size}, ${v.color})`;
       if (!take.run(qty, v.id, qty).changes) throw new AppError(`Stok ${name} tidak cukup`, 409);
       total += v.price * qty; // harga selalu dari server, bukan dari browser
-      return [v.id, name, v.price, qty];
+      return [v.id, name, v.price, qty, v.cost || null];
     });
 
     // Potongan = voucher + diskon manual dari kasir.
@@ -493,7 +535,7 @@ function createOrder(db, data, source, { ongkir = 0, cashier = null, maxDiscount
     const shift = !online && cashier ? openShift(db, cashier) : null;
     db.prepare('UPDATE orders SET discount = ?, shipping = ?, delivery = ?, cashier = ?, shift_id = ?, voucher = ? WHERE id = ?')
       .run(discount, shipping, delivery, cashier, shift?.id ?? null, voucher?.code ?? null, id);
-    const insert = db.prepare('INSERT INTO order_items VALUES (?, ?, ?, ?, ?)');
+    const insert = db.prepare('INSERT INTO order_items (order_id, variant_id, name, price, qty, cost) VALUES (?, ?, ?, ?, ?, ?)');
     for (const line of lines) insert.run(id, ...line);
     // Varian yang sama bisa muncul dua baris; dijumlahkan supaya sisa stok di riwayat tepat.
     const sold = new Map();
@@ -509,8 +551,12 @@ function withItems(db, order) {
   if (!order) return null;
   return {
     ...order,
-    expires_at: order.status === 'menunggu' ? new Date(Date.parse(order.created_at) + HOLD_HOURS * 3600e3).toISOString() : null,
-    items: db.prepare('SELECT name, price, qty FROM order_items WHERE order_id = ?').all(order.id),
+    expires_at: order.status === 'menunggu'
+      ? new Date(Date.parse(order.created_at) + (order.proof_at ? PROOF_HOLD_HOURS : HOLD_HOURS) * 3600e3).toISOString() : null,
+    // Harga modal sengaja tidak ikut: data ini juga dibaca pembeli.
+    items: db.prepare(`SELECT i.rowid AS id, i.variant_id, v.product_id, i.name, i.price, i.qty, i.returned
+      FROM order_items i LEFT JOIN variants v ON v.id = i.variant_id WHERE i.order_id = ?`).all(order.id),
+    returns: db.prepare('SELECT kind, name, new_name, qty, amount, method, reason, created_at FROM returns WHERE order_id = ? ORDER BY id').all(order.id),
   };
 }
 
@@ -528,6 +574,7 @@ function release(db, id, reason = 'pesanan dibatalkan', user) {
     logStock(db, i.variant_id, i.qty, reason, { user, orderId: id });
   }
   db.prepare("UPDATE orders SET status = 'batal' WHERE id = ?").run(id);
+  db.prepare('DELETE FROM payment_proofs WHERE order_id = ?').run(id);
   // Pesanan batal mengembalikan kuota voucher.
   db.prepare('UPDATE vouchers SET used = used - 1 WHERE code = (SELECT voucher FROM orders WHERE id = ?) AND used > 0').run(id);
 }
@@ -539,6 +586,10 @@ function voidOrder(db, id, data, user) {
     const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
     if (!order) throw new AppError('Pesanan tidak ditemukan', 404);
     if (order.status !== 'lunas') throw new AppError('Hanya penjualan lunas yang bisa dibatalkan di sini', 409);
+    // Membatalkan pesanan yang sudah diretur akan mengembalikan uang dua kali.
+    if (db.prepare("SELECT 1 FROM returns WHERE order_id = ? AND kind = 'retur'").get(id)) {
+      throw new AppError('Pesanan ini sudah ada returnya. Retur saja sisa barangnya.', 409);
+    }
     if (data.restock !== false) {
       const back = db.prepare('UPDATE variants SET stock = stock + ? WHERE id = ? AND deleted = 0');
       for (const i of db.prepare('SELECT variant_id, qty FROM order_items WHERE order_id = ?').all(id)) {
@@ -571,8 +622,89 @@ function settleOrder(db, id, action, user) {
 function expireOrders(db, now = Date.now()) {
   const limit = new Date(now - HOLD_HOURS * 3600e3).toISOString();
   tx(db, () => {
-    const old = db.prepare("SELECT id FROM orders WHERE status = 'menunggu' AND created_at < ?").all(limit);
+    const proofLimit = new Date(now - PROOF_HOLD_HOURS * 3600e3).toISOString();
+    const old = db.prepare("SELECT id FROM orders WHERE status = 'menunggu' AND created_at < CASE WHEN proof_at IS NULL THEN ? ELSE ? END").all(limit, proofLimit);
     for (const o of old) release(db, o.id, 'pesanan kedaluwarsa');
+  });
+}
+
+// Bukti bayar dari pembeli. Hanya membantu kasir; dana tetap harus dicek di mutasi rekening.
+function saveProof(db, token, dataUrl) {
+  const data = jpeg(dataUrl);
+  tx(db, () => {
+    const order = db.prepare('SELECT id, status FROM orders WHERE token = ?').get(token);
+    if (!order) throw new AppError('Pesanan tidak ditemukan', 404);
+    if (order.status !== 'menunggu') throw new AppError(`Pesanan sudah ${order.status}`, 409);
+    db.prepare('INSERT INTO payment_proofs (order_id, data) VALUES (?, ?) ON CONFLICT(order_id) DO UPDATE SET data = excluded.data').run(order.id, data);
+    db.prepare('UPDATE orders SET proof_at = ? WHERE id = ?').run(new Date().toISOString(), order.id);
+  });
+}
+const getProof = (db, id) => db.prepare('SELECT data FROM payment_proofs WHERE order_id = ?').get(id)?.data;
+
+// Retur (uang kembali) atau tukar ke ukuran/warna lain dari produk yang sama (harga tetap).
+function returnItem(db, orderId, data, user) {
+  if (!['retur', 'tukar'].includes(data.kind)) throw new AppError('Jenis tidak valid');
+  const reason = text(data.reason, 'Alasan', 200);
+  const restock = data.restock !== false;
+  return tx(db, () => {
+    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+    if (!order) throw new AppError('Pesanan tidak ditemukan', 404);
+    if (order.status !== 'lunas') throw new AppError('Hanya penjualan lunas yang bisa diretur atau ditukar', 409);
+    const line = db.prepare(`SELECT i.rowid AS id, i.*, v.product_id FROM order_items i JOIN variants v ON v.id = i.variant_id
+      WHERE i.rowid = ? AND i.order_id = ?`).get(int(data.itemId, 'Barang', 1), orderId);
+    if (!line) throw new AppError('Barang tidak ada di pesanan ini', 404);
+    const qty = int(data.qty, 'Jumlah', 1, 1000);
+    if (qty > line.qty - line.returned) throw new AppError(`Hanya ${line.qty - line.returned} barang yang bisa diproses`, 409);
+    const note = { user, orderId, note: reason };
+    const putBack = () => {
+      if (restock && db.prepare('UPDATE variants SET stock = stock + ? WHERE id = ? AND deleted = 0').run(qty, line.variant_id).changes) {
+        logStock(db, line.variant_id, qty, data.kind === 'retur' ? 'retur' : 'tukar (masuk)', note);
+      }
+    };
+
+    let amount = 0;
+    let method = null;
+    let shift = null;
+    let newName = null;
+    if (data.kind === 'tukar') {
+      const next = db.prepare(`SELECT v.*, p.name FROM variants v JOIN products p ON p.id = v.product_id WHERE v.id = ? AND v.deleted = 0`)
+        .get(int(data.newVariantId, 'Varian pengganti', 1));
+      if (!next || next.product_id !== line.product_id) throw new AppError('Pengganti harus ukuran atau warna lain dari produk yang sama');
+      if (next.id === line.variant_id) throw new AppError('Pilih ukuran atau warna yang berbeda');
+      newName = `${next.name} (${next.size}, ${next.color})`;
+      if (!db.prepare('UPDATE variants SET stock = stock - ? WHERE id = ? AND stock >= ?').run(qty, next.id, qty).changes) {
+        throw new AppError(`Stok ${newName} tidak cukup`, 409);
+      }
+      logStock(db, next.id, -qty, 'tukar (keluar)', note);
+      putBack();
+      // Isi pesanan mengikuti barang yang sekarang dipegang pembeli.
+      if (line.qty === qty) db.prepare('DELETE FROM order_items WHERE rowid = ?').run(line.id);
+      else db.prepare('UPDATE order_items SET qty = qty - ? WHERE rowid = ?').run(qty, line.id);
+      const same = db.prepare('SELECT rowid AS id FROM order_items WHERE order_id = ? AND variant_id = ? AND price = ? AND cost IS ?')
+        .get(orderId, next.id, line.price, line.cost);
+      if (same) db.prepare('UPDATE order_items SET qty = qty + ? WHERE rowid = ?').run(qty, same.id);
+      else db.prepare('INSERT INTO order_items (order_id, variant_id, name, price, qty, cost) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(orderId, next.id, newName, line.price, qty, line.cost);
+    } else {
+      method = data.method;
+      if (!['tunai', 'transfer'].includes(method)) throw new AppError('Pilih cara pengembalian uang');
+      // Diskon dibagi rata ke barang; ongkir tidak dikembalikan.
+      const { gross } = db.prepare('SELECT SUM(price * qty) AS gross FROM order_items WHERE order_id = ?').get(orderId);
+      const { done } = db.prepare('SELECT COALESCE(SUM(amount), 0) AS done FROM returns WHERE order_id = ?').get(orderId);
+      const goods = order.total - order.shipping;
+      const left = db.prepare('SELECT SUM(qty - returned) AS n FROM order_items WHERE order_id = ?').get(orderId).n;
+      // Retur barang terakhir mengambil sisanya, supaya pembulatan tidak menyisakan rupiah.
+      amount = qty === left ? goods - done : Math.min(goods - done, Math.round(line.price * qty * goods / gross));
+      shift = method === 'tunai' ? openShift(db, user) : null;
+      db.prepare('UPDATE order_items SET returned = returned + ? WHERE rowid = ?').run(qty, line.id);
+      putBack();
+      // Tidak ada lagi barang yang perlu dikirim.
+      if (qty === left) db.prepare('UPDATE orders SET progress = NULL WHERE id = ?').run(orderId);
+    }
+    db.prepare(`INSERT INTO returns (order_id, kind, name, new_name, qty, amount, cost, restock, method, shift_id, reason, user, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(orderId, data.kind, line.name, newName, qty, amount, line.cost, restock ? 1 : 0, method, shift?.id ?? null, reason, user, new Date().toISOString());
+    return { amount, untracked: method === 'tunai' && !shift };
   });
 }
 
@@ -599,7 +731,10 @@ function reportCsv(db, days, now = new Date()) {
   };
   const rows = [['No', 'Waktu', 'Sumber', 'Metode', 'Kasir', 'Pelanggan', 'Barang', 'Voucher', 'Diskon', 'Ongkir', 'Total'],
     ...orders.map(o => withItems(db, o)).map(o => [o.id, new Date(o.created_at).toLocaleString('sv-SE'), o.source, o.method,
-      o.cashier, o.customer, o.items.map(i => `${i.name} x ${i.qty}`).join(', '), o.voucher, o.discount, o.shipping, o.total])];
+      o.cashier, o.customer, o.items.map(i => `${i.name} x ${i.qty}`).join(', '), o.voucher, o.discount, o.shipping, o.total]),
+    // Retur ditulis sebagai baris minus pada tanggal returnya.
+    ...db.prepare("SELECT * FROM returns WHERE kind = 'retur' AND created_at >= ? ORDER BY id").all(periodStart(days, now))
+      .map(r => [`R${r.order_id}`, new Date(r.created_at).toLocaleString('sv-SE'), 'retur', r.method, r.user, '', `${r.name} x ${r.qty}`, '', 0, 0, -r.amount])];
   return '\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n') + '\r\n';
 }
 
@@ -613,7 +748,9 @@ function shiftSummary(db, shift) {
     FROM orders WHERE shift_id = ? AND (status = 'lunas' OR voided_after_close = 1)`)
     // Riwayat kas yang sudah ditutup tidak berubah oleh pembatalan sesudahnya.
     .get(shift.id);
-  const { refunds } = db.prepare('SELECT COALESCE(SUM(total), 0) AS refunds FROM orders WHERE refund_shift_id = ?').get(shift.id);
+  let { refunds } = db.prepare('SELECT COALESCE(SUM(total), 0) AS refunds FROM orders WHERE refund_shift_id = ?').get(shift.id);
+  const { back } = db.prepare('SELECT COALESCE(SUM(amount), 0) AS back FROM returns WHERE shift_id = ?').get(shift.id);
+  refunds += back;
   return { ...shift, ...sales, refunds, expected: shift.opening_cash + sales.cash - refunds };
 }
 
@@ -648,14 +785,50 @@ function report(db, days, now = new Date()) {
   const all = sql => db.prepare(sql).all(since);
   const summary = db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(total), 0) AS revenue,
     COALESCE(SUM(discount), 0) AS discount, COALESCE(SUM(shipping), 0) AS shipping FROM orders WHERE ${where}`).get(since);
+  const returns = all(`SELECT name, amount, cost, qty, restock, date(created_at, 'localtime') AS day FROM returns WHERE kind = 'retur' AND created_at >= ?`);
+  const daily = new Map(all(`SELECT date(created_at, 'localtime') AS day, SUM(total) AS revenue FROM orders WHERE ${where} GROUP BY day`).map(d => [d.day, d.revenue]));
+  for (const r of returns) daily.set(r.day, (daily.get(r.day) || 0) - r.amount);
+  const returned = returns.reduce((n, r) => n + r.amount, 0);
   return {
     ...summary,
-    daily: all(`SELECT date(created_at, 'localtime') AS day, SUM(total) AS revenue FROM orders WHERE ${where} GROUP BY day ORDER BY day`),
+    revenue: summary.revenue - returned,
+    returned,
+    profit: profit(db, since, returns),
+    daily: [...daily].sort().map(([day, revenue]) => ({ day, revenue })),
     methods: all(`SELECT method, SUM(total) AS revenue FROM orders WHERE ${where} GROUP BY method ORDER BY revenue DESC`),
-    top: all(`SELECT i.name, SUM(i.qty) AS qty FROM order_items i JOIN orders o ON o.id = i.order_id
-      WHERE ${where} GROUP BY i.name ORDER BY qty DESC, i.name LIMIT 5`),
+    top: all(`SELECT i.name, SUM(i.qty - i.returned) AS qty FROM order_items i JOIN orders o ON o.id = i.order_id
+      WHERE ${where} GROUP BY i.name HAVING SUM(i.qty - i.returned) > 0 ORDER BY qty DESC, i.name LIMIT 5`),
     low: db.prepare(`SELECT v.sku, p.name, v.stock FROM variants v JOIN products p ON p.id = v.product_id
       WHERE v.stock <= 3 AND v.deleted = 0 AND p.hidden = 0 ORDER BY v.stock, v.sku LIMIT 20`).all(),
+  };
+}
+
+// Laba kotor = penjualan barang (sesudah diskon, tanpa ongkir) dikurangi harga modal.
+// Barang tanpa harga modal tidak dihitung, nilainya dilaporkan terpisah.
+function profit(db, since, returns) {
+  const rows = db.prepare(`SELECT o.id, o.discount, i.name, i.price, i.qty, i.cost FROM order_items i JOIN orders o ON o.id = i.order_id
+    WHERE o.status = 'lunas' AND o.created_at >= ?`).all(since);
+  const gross = new Map();
+  for (const r of rows) gross.set(r.id, (gross.get(r.id) || 0) + r.price * r.qty);
+  let sales = 0, cost = 0, unknown = 0;
+  const byName = new Map();
+  for (const r of rows) {
+    const value = r.price * r.qty;
+    const net = value - r.discount * value / gross.get(r.id);
+    if (r.cost === null) { unknown += net; continue; }
+    sales += net;
+    cost += r.cost * r.qty;
+    byName.set(r.name, (byName.get(r.name) || 0) + net - r.cost * r.qty);
+  }
+  for (const r of returns) {
+    if (r.cost === null) { unknown -= r.amount; continue; }
+    sales -= r.amount;
+    if (r.restock) cost -= r.cost * r.qty; // barang rusak tidak kembali, modalnya hangus
+    byName.set(r.name, (byName.get(r.name) || 0) - r.amount + (r.restock ? r.cost * r.qty : 0));
+  }
+  return {
+    sales: Math.round(sales), cost, gross: Math.round(sales) - cost, unknown: Math.round(unknown),
+    top: [...byName].filter(([, value]) => Math.round(value) !== 0).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, value]) => ({ name, profit: Math.round(value) })),
   };
 }
 
@@ -717,4 +890,4 @@ function seed(db) {
   make('Tas Selempang', 120000, 'TAS', ['Hitam', 'Coklat'], 'wanita', 'Aksesoris', { sizes: one });
 }
 
-module.exports = { AppError, openDb, stockHistory, listProducts, voidOrder, toggleHidden, renameOption, updateSku, deleteVariant, discountLimit, setDiscountLimit, setPassword, changePassword, addColor, addSize, addPhoto, removePhoto, mainPhoto, getPhoto, addVoucher, listVouchers, toggleVoucher, listPromos, checkVoucher, addProduct, adjustStock, createOrder, getOrder, getOrderByToken, listOrders, settleOrder, expireOrders, seed, updateProduct, advanceOrder, report, addUser, checkUser, listUsers, toggleUser, reportCsv, openShift, shiftSummary, startShift, closeShift, openShifts, listShifts };
+module.exports = { AppError, openDb, saveProof, getProof, returnItem, stockHistory, listProducts, voidOrder, toggleHidden, renameOption, updateSku, deleteVariant, discountLimit, setDiscountLimit, setPassword, changePassword, addColor, addSize, addPhoto, removePhoto, mainPhoto, getPhoto, addVoucher, listVouchers, toggleVoucher, listPromos, checkVoucher, addProduct, adjustStock, createOrder, getOrder, getOrderByToken, listOrders, settleOrder, expireOrders, seed, updateProduct, advanceOrder, report, addUser, checkUser, listUsers, toggleUser, reportCsv, openShift, shiftSummary, startShift, closeShift, openShifts, listShifts };

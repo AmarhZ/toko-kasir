@@ -28,7 +28,7 @@ function draw() { renderCart($('#keranjang'), cart, draw); drawPay(); drawHeld()
 const add = (p, v) => { addToCart(cart, p, v); draw(); };
 const say = msg => { $('#pesan').textContent = msg; };
 
-function showLogin() { $('#app').hidden = true; $('#keluar').hidden = true; $('#ganti-password').hidden = true; $('#login').hidden = false; }
+function showLogin() { $('#app').hidden = true; $('#keluar').hidden = true; $('#ganti-password').hidden = true; $('#suara').hidden = true; $('#login').hidden = false; }
 
 // Jalankan aksi; tampilkan error, dan kembali ke login bila sesi habis.
 async function run(fn) {
@@ -135,6 +135,9 @@ function printReceipt(o) {
     row('Total', rp(o.total)),
     row(o.method.toUpperCase(), rp(o.paid ?? o.total)),
     row('Kembali', rp((o.paid ?? o.total) - o.total)),
+    ...(o.returns.length ? [el('hr'), ...o.returns.map(r => r.kind === 'retur'
+      ? row(`Retur ${r.name} x${r.qty}`, `-${rp(r.amount)}`)
+      : el('div', {}, `Tukar ${r.name} -> ${r.new_name} x${r.qty}`))] : []),
     el('hr'),
     el('p', {}, 'Terima kasih'),
   );
@@ -157,6 +160,10 @@ function orderCard(o) {
     o.progress && el('div', {}, `Pengerjaan: ${o.progress === 'siap' ? (o.delivery === 'ambil' ? 'siap diambil' : 'dikirim') : o.progress}`),
     el('div', { className: 'muted' }, o.items.map(i => `${i.name} × ${i.qty}`).join(', ')),
     !!o.voucher && el('div', { className: 'muted' }, `Voucher ${o.voucher} · potongan ${rp(o.discount)}`),
+    ...o.returns.map(r => el('div', { className: 'muted' }, r.kind === 'retur'
+      ? `Retur ${r.name} × ${r.qty} · ${rp(r.amount)} (${r.method}) · ${r.reason}`
+      : `Tukar ${r.name} → ${r.new_name} × ${r.qty} · ${r.reason}`)),
+    !!o.proof_at && o.status !== 'batal' && el('button', { type: 'button', className: 'alt', textContent: `Lihat bukti bayar (${jam(o.proof_at)})`, onclick: () => openProof(o) }),
     !!o.voided_at && el('div', { className: 'muted' }, `Dibatalkan ${jam(o.voided_at)} oleh ${o.voided_by}: ${o.void_reason}`),
     el('div', { className: 'row' },
       o.status === 'menunggu' && el('button', { textContent: 'Konfirmasi lunas', onclick: () => act('lunas') }),
@@ -166,7 +173,8 @@ function orderCard(o) {
         onclick: () => run(async () => { await api(`/api/kasir/pesanan/${o.id}/lanjut`, {}); await refresh(); }),
       }),
       o.status === 'lunas' && el('button', { className: 'alt', textContent: 'Cetak struk', onclick: () => printReceipt(o) }),
-      o.status === 'lunas' && me.role === 'admin' && el('button', { className: 'alt', textContent: 'Batalkan penjualan', onclick: () => openVoid(o) }),
+      o.status === 'lunas' && o.items.some(i => i.qty > i.returned) && el('button', { className: 'alt', textContent: 'Retur / tukar', onclick: () => openReturn(o) }),
+      o.status === 'lunas' && me.role === 'admin' && !o.returns.some(r => r.kind === 'retur') && el('button', { className: 'alt', textContent: 'Batalkan penjualan', onclick: () => openVoid(o) }),
     ),
   );
 }
@@ -179,6 +187,43 @@ function drawOrders(orders, found) {
   lastOrders = snapshot;
   $('#semua-pesanan').hidden = !found;
   $('#pesanan').replaceChildren(...shown.map(orderCard));
+}
+
+function openProof(o) {
+  $('#bukti-judul').textContent = `Bukti bayar #${o.id} · ${rp(o.total)}`;
+  $('#bukti-gambar').src = `/api/kasir/bukti/${o.id}?v=${encodeURIComponent(o.proof_at)}`;
+  $('#d-bukti').showModal();
+}
+
+let returnOrder = null;
+function openReturn(o) {
+  returnOrder = o;
+  const f = $('#retur');
+  f.reset();
+  $('#retur-pesan').textContent = '';
+  $('#retur-judul').textContent = `Retur / tukar #${o.id}`;
+  f.elements.kind.options[1].disabled = me.role !== 'admin';
+  f.elements.itemId.replaceChildren(...o.items.filter(i => i.qty > i.returned)
+    .map(i => el('option', { value: i.id, textContent: `${i.name} (${i.qty - i.returned} pcs)` })));
+  f.elements.method.value = o.method === 'tunai' ? 'tunai' : 'transfer';
+  drawReturn();
+  $('#d-retur').showModal();
+}
+
+// Isian mengikuti jenis dan barang yang dipilih.
+function drawReturn() {
+  const f = $('#retur').elements;
+  const item = returnOrder.items.find(i => i.id === Number(f.itemId.value));
+  const tukar = f.kind.value === 'tukar';
+  f.qty.max = item.qty - item.returned;
+  f.newVariantId.hidden = !tukar;
+  f.newVariantId.required = tukar;
+  f.method.hidden = tukar;
+  const others = products.find(p => p.id === item.product_id)?.variants.filter(v => v.id !== item.variant_id && v.stock > 0) ?? [];
+  f.newVariantId.replaceChildren(...others.map(v => el('option', { value: v.id, textContent: `${v.color} · ${v.size} (stok ${v.stock})` })));
+  $('#retur-info').textContent = tukar
+    ? (others.length ? 'Harga tetap, tidak ada uang tambahan. Untuk ganti produk lain: retur, lalu jual baru.' : 'Tidak ada ukuran atau warna lain yang stoknya tersedia.')
+    : 'Uang yang dikembalikan sudah memperhitungkan diskon. Ongkir tidak dikembalikan.';
 }
 
 let voidId = 0;
@@ -243,6 +288,7 @@ function fillEdit() {
   const f = $('#ubah');
   f.elements.name.value = p.name; f.price.value = p.price; if (![...f.category.options].some(o => o.value === p.category)) f.category.add(new Option(p.category));
   $('#sembunyi').textContent = p.hidden ? 'Tampilkan lagi' : 'Sembunyikan produk';
+  f.elements.cost.value = p.cost || '';
   f.category.value = p.category; f.gender.value = p.gender; f.description.value = p.description; f.size_chart.value = p.size_chart;
 }
 
@@ -316,15 +362,22 @@ async function drawReport() {
   $('#laporan').replaceChildren(
     el('p', {}, el('a', { className: 'tombol garis', href: `/api/admin/laporan/${days}/csv`, download: '', textContent: 'Unduh CSV' })),
     el('div', { className: 'angka' }, stat('Omzet', rp(r.revenue)), stat('Transaksi', String(r.count)),
-      stat('Rata-rata', rp(r.count ? Math.round(r.revenue / r.count) : 0)), stat('Diskon', rp(r.discount))),
+      stat('Rata-rata', rp(r.count ? Math.round(r.revenue / r.count) : 0)), stat('Diskon', rp(r.discount)), stat('Retur', rp(r.returned))),
+    el('section', { className: 'card' }, el('h2', {}, 'Laba kotor'),
+      baris('Penjualan barang (sesudah diskon, tanpa ongkir)', rp(r.profit.sales)),
+      baris('Harga modal', `−${rp(r.profit.cost)}`),
+      el('div', { className: 'row' }, el('strong', {}, 'Laba kotor'), el('strong', {}, rp(r.profit.gross))),
+      !!r.profit.unknown && el('p', { className: 'muted' }, `Belum termasuk penjualan ${rp(r.profit.unknown)} yang harga modalnya belum diisi saat terjual.`),
+      el('p', { className: 'muted' }, 'Belum dikurangi biaya operasional seperti sewa, gaji, dan listrik.')),
     el('section', { className: 'card' }, el('h2', {}, 'Omzet per hari (hari yang ada penjualan)'),
       el('div', { className: 'grafik' }, ...r.daily.map(d => {
         const bar = el('i');
-        bar.style.height = `${Math.round(d.revenue / max * 100)}px`;
+        bar.style.height = `${Math.round(Math.max(0, d.revenue) / max * 100)}px`;
         return el('div', { title: rp(d.revenue) }, bar, el('small', {}, d.day.slice(5)));
       }))),
     el('div', { className: 'kelola' }, list('Terlaris', r.top.map(t => [t.name, `${t.qty} pcs`])),
-      list('Per metode bayar', r.methods.map(m => [m.method, rp(m.revenue)])),
+      list('Laba terbesar', r.profit.top.map(t => [t.name, rp(t.profit)])),
+      list('Per metode bayar (sebelum retur)', r.methods.map(m => [m.method, rp(m.revenue)])),
       list('Stok menipis (≤ 3)', r.low.map(v => [`${v.sku} ${v.name}`, String(v.stock)]))),
   );
 }
@@ -362,6 +415,7 @@ async function refresh() {
   const [list, orders, shift, found] = await Promise.all([api('/api/kasir/produk'), api('/api/kasir/pesanan'), api('/api/kasir/shift'),
     dicari ? api(`/api/kasir/pesanan/${dicari}`) : null]);
   $('#ganti-password').hidden = me.role === 'admin';
+  $('#suara').hidden = false;
   $('#jual').discount.placeholder = me.maxDiskon == null ? 'Diskon manual (Rp)' : `Diskon manual (Rp), maks. ${me.maxDiskon}%`;
   if (JSON.stringify(list) !== lastProducts) {
     lastProducts = JSON.stringify(list);
@@ -399,6 +453,7 @@ async function refresh() {
     if (!$('#tab-kelola').hidden) await drawHistory();
   }
   drawOrders(orders, found);
+  cekPesananBaru(orders);
   drawShift(shift);
   $('#app').hidden = false; $('#keluar').hidden = false; $('#login').hidden = true;
 }
@@ -443,7 +498,7 @@ submit('#stok', async (data, form) => {
 });
 
 submit('#ubah', async data => {
-  await api('/api/admin/produk/ubah', { ...data, id: Number(data.id), price: Number(data.price) });
+  await api('/api/admin/produk/ubah', { ...data, id: Number(data.id), price: Number(data.price), cost: Number(data.cost) });
   await refresh();
 });
 submit('#akun', async (data, form) => { await api('/api/admin/pengguna', data); form.reset(); await drawUsers(); });
@@ -540,6 +595,79 @@ dialogSubmit('#password', async data => {
   say('Password diganti.');
 });
 $('#ganti-password').onclick = () => openPassword(null);
+dialogSubmit('#retur', async data => {
+  if (!confirm(data.kind === 'tukar' ? 'Proses tukar barang?' : 'Proses retur dan kembalikan uang?')) return;
+  const { amount, untracked } = await api(`/api/kasir/pesanan/${returnOrder.id}/retur`, { kind: data.kind, itemId: Number(data.itemId),
+    qty: Number(data.qty), newVariantId: Number(data.newVariantId), method: data.method, reason: data.reason, restock: data.restock === 'on' });
+  $('#d-retur').close();
+  await refresh();
+  say(data.kind === 'tukar' ? 'Barang ditukar.' : `Retur dicatat. Kembalikan ${rp(amount)} ke pembeli.${untracked ? ' Kasmu belum dibuka, jadi tidak tercatat di kas mana pun.' : ''}`);
+});
+$('#retur').elements.kind.onchange = drawReturn;
+$('#retur').elements.itemId.onchange = drawReturn;
+
+// Pemberitahuan pesanan baru. Yang sudah ada saat halaman dibuka tidak dibunyikan.
+let dikenal = null;
+let audio = null;
+let bersuara = true;
+try { bersuara = localStorage.getItem('suara') !== 'mati'; } catch {}
+const labelSuara = () => { $('#suara').textContent = bersuara ? '🔔 Suara nyala' : '🔕 Suara mati'; };
+// Browser baru mengizinkan suara setelah halaman disentuh.
+const siapkanSuara = () => { try { audio ??= new AudioContext(); audio.resume(); } catch {} };
+document.addEventListener('pointerdown', siapkanSuara);
+document.addEventListener('keydown', siapkanSuara);
+function bunyi() {
+  if (!bersuara || audio?.state !== 'running') return;
+  [880, 1175].forEach((hz, i) => {
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    const mulai = audio.currentTime + i * 0.18;
+    osc.frequency.value = hz;
+    gain.gain.setValueAtTime(0.25, mulai);
+    gain.gain.exponentialRampToValueAtTime(0.001, mulai + 0.16);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(mulai);
+    osc.stop(mulai + 0.16);
+  });
+}
+$('#suara').onclick = () => {
+  bersuara = !bersuara;
+  try { localStorage.setItem('suara', bersuara ? 'nyala' : 'mati'); } catch {}
+  labelSuara();
+  siapkanSuara();
+  setTimeout(bunyi, 100); // contoh bunyi saat dinyalakan
+};
+labelSuara();
+
+const belumDilihat = new Map(); // kunci -> teks pemberitahuan
+function cekPesananBaru(orders) {
+  const kini = new Map();
+  for (const o of orders) {
+    if (o.source !== 'online' || o.status !== 'menunggu') continue;
+    kini.set(`${o.id}`, `Pesanan baru #${o.id} · ${rp(o.total)}`);
+    if (o.proof_at) kini.set(`${o.id}:${o.proof_at}`, `Bukti bayar masuk untuk #${o.id}`);
+  }
+  if (dikenal) {
+    const baru = [...kini].filter(([k]) => !dikenal.has(k));
+    for (const [k, teks] of baru) belumDilihat.set(k, teks);
+    if (baru.length) bunyi();
+  }
+  dikenal = new Set(kini.keys());
+  for (const k of belumDilihat.keys()) if (!kini.has(k)) belumDilihat.delete(k); // sudah ditangani
+  if (!$('#tab-pesanan').hidden && !document.hidden) belumDilihat.clear();
+  drawNotif();
+}
+function drawNotif() {
+  $('#notif').hidden = !belumDilihat.size;
+  $('#notif span').textContent = [...belumDilihat.values()].join(' · ');
+  document.title = belumDilihat.size ? `(${belumDilihat.size}) Pesanan baru · Kasir` : 'Kasir';
+}
+$('#lihat-notif').onclick = () => {
+  $('[data-tab="pesanan"]').click();
+  $('#semua-pesanan').click();
+  belumDilihat.clear();
+  drawNotif();
+};
 submit('#pengaturan', async data => {
   await api('/api/admin/pengaturan', { diskonKasir: Number(data.diskonKasir) });
   $('#pengaturan-hasil').textContent = 'Batas disimpan.';

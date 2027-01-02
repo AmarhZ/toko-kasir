@@ -421,3 +421,102 @@ test('HTTP: unduh backup hanya admin', async t => {
   assert.match(res.headers.get('content-disposition'), /toko-\d{8}-\d{6}\.db/);
   assert.equal(Buffer.from(await res.arrayBuffer()).subarray(0, 15).toString(), 'SQLite format 3');
 });
+
+const jpegKecil = 'data:image/jpeg;base64,/9j/2Q==';
+
+test('bukti bayar: tersimpan, menunda kedaluwarsa, dihapus saat batal', () => {
+  const db = fresh();
+  const a = store.createOrder(db, online(2), 'online');
+  assert.throws(() => store.saveProof(db, 'salah', jpegKecil), /tidak ditemukan/);
+  assert.throws(() => store.saveProof(db, a.token, 'data:text/html;base64,PGI+'), /JPEG/);
+  store.saveProof(db, a.token, jpegKecil);
+  store.saveProof(db, a.token, jpegKecil); // boleh kirim ulang
+  store.expireOrders(db, Date.now() + 25 * 3600e3);
+  assert.equal(store.getOrder(db, a.id).status, 'menunggu');
+  store.expireOrders(db, Date.now() + 73 * 3600e3);
+  assert.equal(store.getOrder(db, a.id).status, 'batal');
+  assert.equal(store.getProof(db, a.id), undefined);
+  assert.throws(() => store.saveProof(db, a.token, jpegKecil), /sudah batal/);
+});
+
+test('harga modal: tidak bocor, laba dihitung sesudah diskon', () => {
+  const db = fresh();
+  store.updateProduct(db, { ...store.listProducts(db)[0], id: 1, cost: 40000 });
+  assert.equal('cost' in store.listProducts(db)[0], false);
+  assert.equal('cost' in store.listProducts(db, { all: true })[0], false);
+  assert.equal(store.listProducts(db, { all: true, cost: true })[0].cost, 40000);
+  const a = kasirSale(db, { discount: 10000, items: [{ variantId: 1, qty: 2 }] });
+  assert.equal('cost' in store.getOrder(db, a.id).items[0], false);
+  const chino = db.prepare("SELECT id FROM variants WHERE sku LIKE 'CHNO%'").get().id;
+  kasirSale(db, { items: [{ variantId: chino, qty: 1 }] }); // belum ada harga modal
+  const { profit } = store.report(db, 1);
+  assert.deepEqual([profit.sales, profit.cost, profit.gross, profit.unknown], [140000, 80000, 60000, 210000]);
+});
+
+test('retur: uang sesuai diskon, stok kembali, kas berkurang, tidak bisa dobel', () => {
+  const db = fresh();
+  store.updateProduct(db, { ...store.listProducts(db)[0], id: 1, cost: 40000 });
+  store.startShift(db, 'admin', 100000);
+  const a = kasirSale(db, { discount: 10000, items: [{ variantId: 1, qty: 3 }] }, { cashier: 'admin' }); // total 215.000
+  const item = store.getOrder(db, a.id).items[0].id;
+  const retur = qty => store.returnItem(db, a.id, { kind: 'retur', itemId: item, qty, method: 'tunai', reason: 'cacat' }, 'admin');
+  assert.equal(retur(1).amount, 71667);
+  assert.throws(() => store.voidOrder(db, a.id, { reason: 'x' }, 'admin'), /retur/);
+  assert.throws(() => retur(3), /Hanya 2/);
+  assert.equal(retur(2).amount, 215000 - 71667);
+  assert.throws(() => retur(1), /Hanya 0/);
+  assert.equal(stock(db), 10);
+  assert.equal(store.shiftSummary(db, store.openShift(db, 'admin')).expected, 100000);
+  const r = store.report(db, 1);
+  assert.deepEqual([r.revenue, r.returned, r.profit.gross, r.top.length, r.profit.top.length], [0, 215000, 0, 0, 0]);
+});
+
+test('retur barang rusak: stok tidak kembali, modal jadi rugi', () => {
+  const db = fresh();
+  store.updateProduct(db, { ...store.listProducts(db)[0], id: 1, cost: 40000 });
+  const a = kasirSale(db, { items: [{ variantId: 1, qty: 1 }] });
+  const item = store.getOrder(db, a.id).items[0].id;
+  const r = store.returnItem(db, a.id, { kind: 'retur', itemId: item, qty: 1, method: 'transfer', reason: 'rusak', restock: false }, 'admin');
+  assert.equal(r.untracked, false);
+  assert.equal(stock(db), 9);
+  assert.equal(store.report(db, 1).profit.gross, -40000);
+});
+
+test('tukar ukuran: stok pindah, total tetap, void mengembalikan barang pengganti', () => {
+  const db = fresh();
+  const s = id => db.prepare('SELECT stock FROM variants WHERE id = ?').get(id).stock;
+  const a = kasirSale(db, { items: [{ variantId: 1, qty: 2 }] });
+  const line = () => store.getOrder(db, a.id).items;
+  const tukar = (itemId, newVariantId, qty = 1) => store.returnItem(db, a.id, { kind: 'tukar', itemId, newVariantId, qty, reason: 'kekecilan' }, 'sari');
+  const lain = db.prepare("SELECT id FROM variants WHERE sku LIKE 'CHNO%'").get().id;
+  assert.throws(() => tukar(line()[0].id, lain), /produk yang sama/);
+  assert.throws(() => tukar(line()[0].id, 1), /berbeda/);
+  tukar(line()[0].id, 2);
+  assert.deepEqual([s(1), s(2)], [9, 9]);
+  assert.deepEqual(line().map(i => [i.variant_id, i.qty]), [[1, 1], [2, 1]]);
+  tukar(line()[0].id, 2);
+  assert.deepEqual(line().map(i => [i.variant_id, i.qty]), [[2, 2]]);
+  assert.equal(store.getOrder(db, a.id).total, 150000);
+  assert.throws(() => tukar(line()[0].id, 3, 5), /Hanya 2/);
+  store.voidOrder(db, a.id, { reason: 'batal' }, 'admin');
+  assert.deepEqual([s(1), s(2)], [10, 10]);
+});
+
+test('HTTP: bukti bayar hanya untuk kasir, retur uang hanya admin', async t => {
+  const db = fresh();
+  store.addUser(db, { username: 'sari', password: 'rahasia123' });
+  const server = createApp({ db, password: 'rahasia123', shop: { name: 'T', bank: '-' } });
+  await new Promise(r => server.listen(0, r));
+  t.after(() => server.close());
+  const base = `http://localhost:${server.address().port}`;
+  const post = (path, data, cookie = '') => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', cookie }, body: JSON.stringify(data) });
+  const a = store.createOrder(db, online(1), 'online');
+  assert.equal((await post(`/api/pesanan/${a.token}/bukti`, { photo: jpegKecil })).status, 200);
+  assert.equal((await fetch(`${base}/api/kasir/bukti/${a.id}`)).status, 401);
+  const cookie = (await post('/api/login', { username: 'sari', password: 'rahasia123' })).headers.get('set-cookie').split(';')[0];
+  const img = await fetch(`${base}/api/kasir/bukti/${a.id}`, { headers: { cookie } });
+  assert.equal(img.headers.get('content-type'), 'image/jpeg');
+  assert.equal((await post(`/api/kasir/pesanan/${a.id}/retur`, { kind: 'retur' }, cookie)).status, 403);
+  const produk = await (await fetch(base + '/api/kasir/produk', { headers: { cookie } })).json();
+  assert.equal('cost' in produk[0], false);
+});

@@ -43,7 +43,7 @@ Butuh Node.js 22.13 atau lebih baru. Tidak perlu `npm install`.
 1. Pembeli memesan, stok langsung ditahan, status *menunggu*.
 2. Pembeli membayar lewat QRIS/transfer.
 3. Kasir mengecek mutasi rekening, lalu klik **Konfirmasi lunas** (atau Batalkan).
-4. Pesanan yang tidak dikonfirmasi dalam 24 jam batal dan stok kembali.
+4. Pesanan yang tidak dikonfirmasi dalam 24 jam batal dan stok kembali. Bila pembeli sudah mengunggah bukti bayar, batasnya 72 jam.
 
 ## Menu toko
 Laki-laki: Baju, Celana, Aksesoris. Perempuan: Baju, Hijab, Celana, Rok, Aksesoris. Halaman Cari, Suka, dan Keranjang.
@@ -67,6 +67,23 @@ Angka pada data DEMO hanya contoh. Ukur sendiri produk aslimu.
 - **Tahan transaksi**: simpan keranjang sementara, lanjutkan nanti. Tersimpan di perangkat kasir itu dan stok tidak dikunci.
 - **Kas**: buka dengan modal awal, tutup dengan uang hasil hitungan. Selisihnya tercatat. Hanya penjualan saat kas terbuka yang dihitung.
 - **Unduh CSV** (admin): penjualan lunas, pemisah titik koma.
+
+## Notifikasi pesanan baru
+Saat ada pesanan online atau bukti bayar baru, kasir menampilkan pita kuning, mengubah judul tab, dan membunyikan nada. Halaman kasir harus tetap terbuka, dicek tiap 5 detik (browser bisa memperlambatnya pada tab di latar belakang). Bunyi baru aktif setelah halaman diklik sekali. Tombol *Suara* untuk mematikannya.
+
+## Bukti bayar
+Pembeli mengunggah foto atau tangkapan layar di halaman status pesanan. Kasir membukanya di kartu pesanan. Gambar bisa dipalsukan, jadi tetap cek mutasi rekening. Bukti tersimpan di database (ikut backup) dan dihapus bila pesanan batal. Isinya data pribadi.
+
+## Laporan laba
+Isi *Harga modal* per produk di **Stok & Produk** (hanya admin yang melihatnya). Harga modal dicatat saat barang terjual, jadi penjualan sebelum diisi tidak masuk hitungan laba dan ditampilkan terpisah. Laba kotor = penjualan barang sesudah diskon, tanpa ongkir, dikurangi harga modal.
+
+## Retur dan tukar ukuran
+Tombol *Retur / tukar* di kartu pesanan lunas.
+- **Tukar** (kasir atau admin): ganti ke ukuran atau warna lain dari produk yang sama, harga tetap.
+- **Retur** (admin): sebagian atau semua barang, uang dihitung sesudah diskon, ongkir tidak dikembalikan. Pengembalian tunai dikurangkan dari kas admin yang sedang terbuka. Retur tercatat di laporan dan CSV pada tanggal retur.
+- Barang rusak: hilangkan centang *masukkan ke stok*.
+- Pesanan yang sudah diretur tidak bisa dibatalkan seluruhnya; retur sisa barangnya.
+- Kuota voucher tidak kembali karena retur. Batas hari retur tidak dipaksakan sistem.
 
 ## Menambah warna
 Di **Stok & Produk**, bagian *Tambah warna*: pilih produk, isi nama warna, pilih warna bulatan, dan stok tiap ukuran. Varian dibuat untuk semua ukuran produk itu, SKU otomatis (mis. `P1-SAG-1`).
@@ -115,8 +132,8 @@ Dibuat admin di tab **Voucher**: kode, potongan persen atau rupiah, potongan mak
 Lewat dialog cetak browser, diformat untuk printer thermal 58 mm. Matikan header/footer di dialog cetak.
 
 ## Sebelum dipakai sungguhan
-- Pasang di hosting dengan **HTTPS**, lalu tambahkan atribut `Secure` pada cookie di `server.js`.
+- Pasang di hosting dengan **HTTPS** di belakang reverse proxy dengan `TRUST_PROXY=1`, supaya cookie diberi `Secure`.
 - Unduh backup secara rutin dan coba pulihkan sesekali.
 - Konfirmasi pembayaran masih manual. Untuk otomatis, sambungkan payment gateway (mis. Midtrans atau Xendit).
-- Ongkir masih satu tarif tetap; belum ada proses retur/tukar barang di sistem.
+- Ongkir masih satu tarif tetap.
 - Di belakang reverse proxy, set `TRUST_PROXY=1`. Tanpa itu pembatas percobaan membaca IP proxy, sehingga batasnya berlaku bersama.

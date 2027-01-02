@@ -13,10 +13,43 @@ function salin(teks, label) {
   return button;
 }
 
+// Dibuat sekali supaya file yang sudah dipilih tidak hilang saat halaman disegarkan.
+const pilihBukti = el('input', { type: 'file', accept: 'image/*' });
+pilihBukti.setAttribute('aria-label', 'Foto bukti bayar');
+const infoBukti = el('p', { className: 'muted' });
+const kirimBukti = el('button', { type: 'button', textContent: 'Kirim bukti' });
+kirimBukti.onclick = async () => {
+  const file = pilihBukti.files[0];
+  if (!file) { infoBukti.textContent = 'Pilih foto atau tangkapan layar dulu.'; return; }
+  kirimBukti.disabled = true;
+  infoBukti.textContent = 'Mengirim…';
+  try {
+    let photo = await shrinkPhoto(file, 1200);
+    if (photo.length > 600_000) photo = await shrinkPhoto(file); // foto kamera yang terlalu besar
+    await api(`/api/pesanan/${token}/bukti`, { photo });
+    pilihBukti.value = '';
+    infoBukti.textContent = '';
+    clearTimeout(jadwal);
+    await tampil();
+  } catch (err) {
+    infoBukti.textContent = err.message;
+  } finally {
+    kirimBukti.disabled = false;
+  }
+};
+
+const formBukti = o => el('div', { className: 'bukti' },
+  el('strong', {}, o.proof_at ? 'Bukti terkirim ✓ Menunggu dicek toko.' : 'Sudah bayar? Kirim buktinya'),
+  pilihBukti, kirimBukti, infoBukti);
+
+let jadwal = 0;
+let gambar = '';
 async function tampil() {
   try {
     const [o, shop] = await Promise.all([api(`/api/pesanan/${token}`), api('/api/toko')]);
     ingatPesanan(token);
+    // Tidak digambar ulang bila tidak ada yang berubah, supaya pilihan file tidak terganggu.
+    if (JSON.stringify(o) === gambar) { jadwal = setTimeout(tampil, 10000); return; }
     const menunggu = o.status === 'menunggu';
     let bayar = null;
     if (menunggu && o.method === 'transfer') bayar = el('p', {}, `Transfer ke: ${shop.bank}`);
@@ -40,6 +73,10 @@ async function tampil() {
       o.progress && steps(o),
       bayar,
       menunggu && el('div', { className: 'pilih' }, salin(String(o.total), 'Salin nominal'), salin(rekening, 'Salin no. rekening')),
+      menunggu && formBukti(o),
+      ...o.returns.map(r => el('div', { className: 'muted' }, r.kind === 'retur'
+        ? `Retur ${r.name} × ${r.qty} · dana kembali ${rp(r.amount)}`
+        : `Ditukar: ${r.name} → ${r.new_name} × ${r.qty}`)),
       shop.wa && el('a', { className: 'tombol', href: waLink(shop.wa, pesan), target: '_blank', rel: 'noopener',
         textContent: menunggu ? 'Konfirmasi via WhatsApp' : 'Hubungi toko via WhatsApp' }),
       shop.retur && el('p', { className: 'muted' }, shop.retur),
@@ -47,7 +84,8 @@ async function tampil() {
         ? 'Pesanan yang belum dikonfirmasi lunas sampai batas waktu otomatis batal. Halaman ini bisa dibuka lagi lewat menu Pesanan saya.'
         : 'Pesanan ini tersimpan di menu Pesanan saya pada perangkat ini.'),
     );
-    if (menunggu || (o.progress && o.progress !== 'selesai')) setTimeout(tampil, 10000);
+    gambar = JSON.stringify(o);
+    if (menunggu || (o.progress && o.progress !== 'selesai')) jadwal = setTimeout(tampil, 10000);
   } catch (err) {
     $('#isi').textContent = err.message;
   }

@@ -2,7 +2,7 @@
 <html lang="id">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kasir</title><link rel="stylesheet" href="/style.css"></head>
 <body>
-<header><h1>Kasir <small id="siapa"></small></h1><span class="pilih"><button class="alt" id="ganti-password" hidden>Ganti password</button><button class="alt" id="keluar" hidden>Keluar</button></span></header>
+<header><h1>Kasir <small id="siapa"></small></h1><span class="pilih"><button class="alt" id="suara" hidden></button><button class="alt" id="ganti-password" hidden>Ganti password</button><button class="alt" id="keluar" hidden>Keluar</button></span></header>
 <main id="login">
   <form class="card" id="form-login">
     <input name="username" placeholder="Nama pengguna (admin)" autocomplete="username">
@@ -11,6 +11,7 @@
   </form>
 </main>
 <p class="msg" id="pesan"></p>
+<div id="notif" role="status" hidden><span></span><button type="button" id="lihat-notif">Lihat pesanan</button></div>
 <div id="app" hidden>
   <nav class="tabs">
     <button type="button" data-tab="jual" aria-pressed="true">Jual</button>
@@ -150,6 +151,7 @@
       <select name="id" id="ubah-produk"></select>
       <input name="name" placeholder="Nama produk" required>
       <input name="price" type="number" min="1" placeholder="Harga" required>
+      <input name="cost" type="number" min="0" placeholder="Harga modal per barang (opsional, untuk laporan laba)">
       <select name="gender" aria-label="Gender"><option value="pria">Laki-laki</option><option value="wanita">Perempuan</option><option value="unisex">Unisex (keduanya)</option></select>
       <select name="category" aria-label="Kategori"><option>Baju</option><option>Celana</option><option>Aksesoris</option><option>Hijab</option><option>Rok</option><option>Lainnya</option></select>
       <textarea name="description" rows="3" placeholder="Deskripsi" maxlength="1000"></textarea>
@@ -183,6 +185,7 @@
       <h2>Produk baru</h2>
       <input name="name" placeholder="Nama produk" required>
       <input name="price" type="number" min="1" placeholder="Harga" required>
+      <input name="cost" type="number" min="0" placeholder="Harga modal per barang (opsional, untuk laporan laba)">
       <select name="gender" aria-label="Gender"><option value="pria">Laki-laki</option><option value="wanita">Perempuan</option><option value="unisex">Unisex (keduanya)</option></select>
       <select name="category" aria-label="Kategori"><option>Baju</option><option>Celana</option><option>Aksesoris</option><option>Hijab</option><option>Rok</option><option>Lainnya</option></select>
       <textarea name="description" rows="3" placeholder="Deskripsi" maxlength="1000"></textarea>
@@ -209,6 +212,27 @@
     <input name="password" type="password" placeholder="Password baru (min. 8)" minlength="8" autocomplete="new-password" required>
     <p class="msg" id="password-pesan"></p>
     <div class="pilih"><button>Simpan password</button><button type="button" class="alt" data-tutup>Tutup</button></div>
+  </form>
+</dialog>
+<dialog id="d-bukti">
+  <h2 id="bukti-judul">Bukti bayar</h2>
+  <img id="bukti-gambar" alt="Bukti bayar dari pembeli">
+  <p class="muted">Gambar bisa dipalsukan. Pastikan dananya masuk di mutasi rekening sebelum konfirmasi.</p>
+  <button type="button" class="alt" data-tutup>Tutup</button>
+</dialog>
+<dialog id="d-retur">
+  <form id="retur">
+    <h2 id="retur-judul">Retur / tukar</h2>
+    <select name="kind" aria-label="Jenis"><option value="tukar">Tukar ukuran / warna</option><option value="retur">Retur, uang kembali</option></select>
+    <select name="itemId" aria-label="Barang"></select>
+    <input name="qty" type="number" min="1" value="1" aria-label="Jumlah" required>
+    <select name="newVariantId" aria-label="Pengganti"></select>
+    <select name="method" aria-label="Cara pengembalian"><option value="tunai">Kembalikan tunai</option><option value="transfer">Kembalikan lewat transfer</option></select>
+    <input name="reason" placeholder="Alasan, mis. kekecilan" maxlength="200" required>
+    <label class="centang"><input name="restock" type="checkbox" checked> Barang lama layak jual, masukkan ke stok</label>
+    <p class="muted" id="retur-info"></p>
+    <p class="msg" id="retur-pesan"></p>
+    <div class="pilih"><button>Proses</button><button type="button" class="alt" data-tutup>Tutup</button></div>
   </form>
 </dialog>
 <div id="struk"></div>

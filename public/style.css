@@ -308,3 +308,10 @@ input[name=voucher]::placeholder,input[name=code]::placeholder{text-transform:no
 #riwayat-stok{align-self:start}
 #daftar-riwayat{max-height:420px;overflow:auto}
 #daftar-riwayat .row span:last-child{white-space:nowrap}
+
+/* notifikasi pesanan, bukti bayar */
+#notif{position:sticky;top:0;z-index:20;display:flex;justify-content:space-between;align-items:center;gap:10px;background:#fff4d6;border-bottom:2px solid #d9a400;padding:10px 16px}
+#notif[hidden]{display:none}
+#notif button{width:auto;flex:none}
+#bukti-gambar{max-width:100%;max-height:60vh;object-fit:contain}
+.bukti{display:grid;gap:8px;border:1px dashed #bbb;padding:12px}

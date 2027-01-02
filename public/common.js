@@ -31,9 +31,9 @@ const urutanProgres = o => ['diproses', 'siap', 'selesai'].indexOf(o.progress);
 const waLink = (nomor, teks) => `https://wa.me/${nomor}?text=${encodeURIComponent(teks)}`;
 
 // Perkecil foto ke maks. 800px dan ubah ke JPEG sebelum dikirim.
-async function shrinkPhoto(file) {
+async function shrinkPhoto(file, max = 800) {
   const image = await createImageBitmap(file).catch(() => { throw new Error('File foto tidak bisa dibaca'); });
-  const scale = Math.min(1, 800 / Math.max(image.width, image.height));
+  const scale = Math.min(1, max / Math.max(image.width, image.height));
   const canvas = el('canvas', { width: Math.round(image.width * scale), height: Math.round(image.height * scale) });
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff'; // latar transparan (PNG) jadi putih

@@ -82,6 +82,12 @@ function createApp({ db, password, shop, trustProxy = false, limits = {}, backup
       if (!order) throw new AppError('Pesanan tidak ditemukan', 404);
       return order;
     }
+    m = /^POST \/api\/pesanan\/([a-f0-9]{32})\/bukti$/.exec(route);
+    if (m) {
+      limit(req, 'bukti', 10, 3600e3);
+      store.saveProof(db, m[1], (await body(req, 700_000)).photo);
+      return { ok: true };
+    }
     if (route === 'POST /api/login') {
       limit(req, 'login', 5, 15 * 60e3);
       const data = await body(req);
@@ -101,7 +107,7 @@ function createApp({ db, password, shop, trustProxy = false, limits = {}, backup
     const user = requireLogin(req);
     if (route === 'POST /api/logout') { sessions.delete(sessionId(req)); return { ok: true }; }
     if (route === 'GET /api/kasir/saya') return { name: user.name, role: user.role, maxDiskon: user.role === 'admin' ? null : store.discountLimit(db) };
-    if (route === 'GET /api/kasir/produk') return store.listProducts(db, { all: true });
+    if (route === 'GET /api/kasir/produk') return store.listProducts(db, { all: true, cost: user.role === 'admin' });
     if (route === 'POST /api/kasir/password') {
       if (user.role === 'admin') throw new AppError('Password admin diganti lewat ADMIN_PASSWORD di server');
       limit(req, `password:${user.name}`, 5, 15 * 60e3);
@@ -114,6 +120,19 @@ function createApp({ db, password, shop, trustProxy = false, limits = {}, backup
       const order = store.getOrder(db, Number(m[1]));
       if (!order) throw new AppError('Pesanan tidak ditemukan', 404);
       return order;
+    }
+    m = /^GET \/api\/kasir\/bukti\/(\d{1,9})$/.exec(route);
+    if (m) {
+      const data = store.getProof(db, Number(m[1]));
+      if (!data) throw new AppError('Bukti tidak ditemukan', 404);
+      return new Download(`bukti-${m[1]}.jpg`, data, 'image/jpeg');
+    }
+    m = /^POST \/api\/kasir\/pesanan\/(\d{1,9})\/retur$/.exec(route);
+    if (m) {
+      const data = await body(req);
+      // Mengembalikan uang hanya boleh admin; tukar barang boleh kasir.
+      if (data.kind !== 'tukar' && user.role !== 'admin') throw new AppError('Retur uang hanya boleh admin', 403);
+      return store.returnItem(db, Number(m[1]), data, user.name);
     }
     if (route === 'GET /api/kasir/pesanan') return store.listOrders(db);
     if (route === 'POST /api/kasir/jual') {
